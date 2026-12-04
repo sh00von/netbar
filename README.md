@@ -26,7 +26,18 @@
 
 ## Install
 
-### Download (Recommended)
+### PowerShell One-Liner (Instant)
+```powershell
+irm https://raw.githubusercontent.com/sh00von/netbar/main/install.ps1 | iex
+```
+
+### Scoop
+```powershell
+scoop bucket add netbar https://github.com/sh00von/netbar
+scoop install netbar
+```
+
+### Direct Download
 Grab the latest release from [**GitHub Releases**](https://github.com/sh00von/netbar/releases/latest):
 - **`netbar-x86_64.msi`** — Native Windows Installer (per-user, no admin prompt, auto-starts with Windows)
 - **`netbar-setup-x86_64.exe`** — Wizard installer

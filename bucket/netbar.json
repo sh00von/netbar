@@ -1,0 +1,27 @@
+{
+    "version": "1.0.1",
+    "description": "Ultra-lightweight native Rust network, CPU, and RAM monitor for Windows",
+    "homepage": "https://github.com/sh00von/netbar",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/sh00von/netbar/releases/download/v1.0.1/netbar-x86_64-portable.exe#/netbar.exe",
+            "hash": "d1ecf6581f8f03dd4d2c7132b229d7c0f9269c21a96ac0dfda0e79ab509727c6"
+        }
+    },
+    "bin": "netbar.exe",
+    "shortcuts": [
+        [
+            "netbar.exe",
+            "NetBar"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/sh00von/netbar/releases/download/v$version/netbar-x86_64-portable.exe#/netbar.exe"
+            }
+        }
+    }
+}
