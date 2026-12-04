@@ -5,8 +5,11 @@ mod metrics;
 mod popup;
 mod render;
 mod theme;
+mod updater;
 
-use config::{is_autostart_enabled, is_system_light_theme, set_autostart, AppConfig};
+use config::{
+    is_autostart_enabled, is_system_light_theme, set_autostart, today_date_string, AppConfig,
+};
 use metrics::{format_speed, MetricsSampler, MetricsSnapshot};
 use popup::{
     adapter_row_rect, author_footer_rect, paint_popup, popup_scaled_size, rect_contains,
@@ -14,6 +17,7 @@ use popup::{
 };
 use render::{create_tray_icon, paint_widget, scale_px, scaled_size, FontSet};
 use theme::resolve_palette;
+use updater::{check_latest_release, UpdateCheckOutcome, RELEASES_PAGE_URL};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -33,27 +37,28 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetMessageW,
-    GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+    GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    LWA_ALPHA, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    IDYES, LWA_ALPHA, MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_UPDATE: usize = 1;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
+const WM_UPDATE_RESULT: u32 = WM_APP + 2;
 const TRAY_ICON_ID: u32 = 1;
 
 // Menu command IDs
@@ -67,6 +72,9 @@ const CMD_AUTOSTART: usize = 1007;
 const CMD_RESET_POS: usize = 1008;
 const CMD_OPEN_CONFIG: usize = 1009;
 const CMD_RELOAD_CONFIG: usize = 1010;
+const CMD_CHECK_UPDATES: usize = 1012;
+const CMD_AUTO_UPDATES: usize = 1013;
+const CMD_OPEN_UPDATE_URL: usize = 1014;
 const CMD_EXIT: usize = 1011;
 
 const CMD_OPACITY_100: usize = 1101;
@@ -84,6 +92,11 @@ const CMD_REFRESH_500: usize = 1301;
 const CMD_REFRESH_1000: usize = 1302;
 const CMD_REFRESH_2000: usize = 1303;
 
+struct UpdateResultPayload {
+    manual: bool,
+    outcome: UpdateCheckOutcome,
+}
+
 struct AppState {
     main_hwnd: HWND,
     popup_hwnd: HWND,
@@ -99,6 +112,9 @@ struct AppState {
     light_theme: bool,
     user_hidden: bool,
     menu_open: bool,
+    update_checking: bool,
+    startup_ticks: u32,
+    available_update: Option<(String, String)>,
     mouse_down: bool,
     dragging: bool,
     down_cursor_x: i32,
@@ -248,6 +264,9 @@ fn main() {
             light_theme: is_system_light_theme(),
             user_hidden: false,
             menu_open: false,
+            update_checking: false,
+            startup_ticks: 0,
+            available_update: None,
             mouse_down: false,
             dragging: false,
             down_cursor_x: 0,
@@ -519,6 +538,123 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
+unsafe fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    for (dst, src) in nid
+        .szInfoTitle
+        .iter_mut()
+        .take(63)
+        .zip(title.encode_utf16())
+    {
+        *dst = src;
+    }
+    for (dst, src) in nid.szInfo.iter_mut().take(255).zip(body.encode_utf16()) {
+        *dst = src;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+unsafe fn open_url(url: &str) {
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    ShellExecuteW(
+        None,
+        w!("open"),
+        PCWSTR(wide.as_ptr()),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        SW_SHOW,
+    );
+}
+
+unsafe fn start_update_check(hwnd: HWND, manual: bool) {
+    let st = state_mut();
+    if st.update_checking {
+        return;
+    }
+    st.update_checking = true;
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let outcome = check_latest_release();
+        let payload = Box::new(UpdateResultPayload { manual, outcome });
+        let ptr = Box::into_raw(payload) as isize;
+        let target = HWND(hwnd_raw as *mut _);
+        let _ = PostMessageW(target, WM_UPDATE_RESULT, WPARAM(0), LPARAM(ptr));
+    });
+}
+
+unsafe fn handle_update_result(hwnd: HWND, payload: UpdateResultPayload) {
+    let st = state_mut();
+    st.update_checking = false;
+
+    let today = today_date_string();
+    if st.config.last_update_check != today {
+        st.config.last_update_check = today;
+        st.config.save();
+    }
+
+    match payload.outcome {
+        UpdateCheckOutcome::UpdateAvailable { latest, url } => {
+            st.available_update = Some((latest.clone(), url.clone()));
+            if payload.manual {
+                let msg = format!(
+                    "NetBar {} is available (you are running v{}).\n\nOpen the GitHub download page now?",
+                    latest,
+                    env!("CARGO_PKG_VERSION")
+                );
+                let msg_w: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+                let res = MessageBoxW(
+                    hwnd,
+                    PCWSTR(msg_w.as_ptr()),
+                    w!("NetBar Update Available"),
+                    MB_YESNO | MB_ICONINFORMATION,
+                );
+                if res == IDYES {
+                    open_url(&url);
+                }
+            } else {
+                let body = format!(
+                    "NetBar {} is available. Right-click NetBar to download.",
+                    latest
+                );
+                show_tray_balloon(hwnd, "NetBar Update Available", &body);
+            }
+        }
+        UpdateCheckOutcome::UpToDate => {
+            st.available_update = None;
+            if payload.manual {
+                let msg = format!(
+                    "You are running the latest version (NetBar v{}).",
+                    env!("CARGO_PKG_VERSION")
+                );
+                let msg_w: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+                MessageBoxW(
+                    hwnd,
+                    PCWSTR(msg_w.as_ptr()),
+                    w!("NetBar Updates"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+        }
+        UpdateCheckOutcome::Failed => {
+            if payload.manual {
+                MessageBoxW(
+                    hwnd,
+                    w!("Could not check for updates.\nPlease check your internet connection and try again."),
+                    w!("NetBar Updates"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+        }
+    }
+}
+
 unsafe fn show_context_menu(hwnd: HWND) {
     let st = state_mut();
     let _ = ShowWindow(st.popup_hwnd, SW_HIDE);
@@ -536,6 +672,18 @@ unsafe fn show_context_menu(hwnd: HWND) {
         .chain(std::iter::once(0))
         .collect();
     let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(ver_label.as_ptr()));
+    if let Some((ref latest, _)) = st.available_update {
+        let dl_label: Vec<u16> = format!("Download Update ({})", latest)
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_UPDATE_URL,
+            PCWSTR(dl_label.as_ptr()),
+        );
+    }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
     let _ = AppendMenuW(
@@ -671,6 +819,19 @@ unsafe fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_POPUP, cfg_menu.0 as usize, w!("Config"));
     }
 
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_CHECK_UPDATES,
+        w!("Check for Updates..."),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING | check(st.config.auto_check_updates),
+        CMD_AUTO_UPDATES,
+        w!("Auto-Check Updates Daily"),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(
         menu,
@@ -940,6 +1101,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_UPDATE_RESULT => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut UpdateResultPayload);
+                handle_update_result(hwnd, *payload);
+            }
+            LRESULT(0)
+        }
+
         WM_TIMER => {
             if wparam.0 == TIMER_UPDATE {
                 let st = state_mut();
@@ -950,6 +1119,16 @@ unsafe extern "system" fn wnd_proc(
                     let _ = InvalidateRect(st.popup_hwnd, None, false);
                 }
                 update_tray_tooltip(hwnd, &st.metrics, st.config.use_bits);
+
+                // Daily silent update check (starts 10s after launch, then once per day)
+                st.startup_ticks = st.startup_ticks.saturating_add(1);
+                if st.config.auto_check_updates
+                    && st.startup_ticks >= 10
+                    && !st.update_checking
+                    && st.config.last_update_check != today_date_string()
+                {
+                    start_update_check(hwnd, false);
+                }
             }
             LRESULT(0)
         }
@@ -1130,6 +1309,18 @@ unsafe extern "system" fn wnd_proc(
                 CMD_REFRESH_2000 => set_refresh_ms(hwnd, 2000),
                 CMD_OPEN_CONFIG => open_config_file(),
                 CMD_RELOAD_CONFIG => reload_config(hwnd),
+                CMD_CHECK_UPDATES => start_update_check(hwnd, true),
+                CMD_AUTO_UPDATES => {
+                    let st = state_mut();
+                    st.config.auto_check_updates = !st.config.auto_check_updates;
+                    st.config.save();
+                }
+                CMD_OPEN_UPDATE_URL => {
+                    let url = state_ref()
+                        .and_then(|st| st.available_update.as_ref().map(|(_, u)| u.clone()))
+                        .unwrap_or_else(|| RELEASES_PAGE_URL.to_string());
+                    open_url(&url);
+                }
                 CMD_AUTOSTART => {
                     let currently = is_autostart_enabled();
                     set_autostart(!currently);

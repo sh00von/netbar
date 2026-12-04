@@ -22,7 +22,7 @@
 - **Click-to-Expand Stats Popup** — Left-click for a live 60-second sparkline chart, Session & Today's total data usage, network adapter switcher + IPv4, exact RAM GB, and quick Task Manager launch.
 - **Floating or Taskbar Overlay** — Drag anywhere with edge snapping, or overlay directly on your Windows taskbar next to the system tray.
 - **Minimal & Customizable** — Sharp borderless flat design, 4 built-in themes (`Pitch Carbon`, `Midnight Nord`, `Pure Light`, `Auto`), and custom `#RRGGBB` hex colors via `config.ini`.
-- **Native Win32 & HiDPI** — Written in pure Rust (`windows` crate), Bytes/s ↔ Mbps toggle, opacity, refresh rate (`0.5s / 1s / 2s`), lock position, click-through mode, and Start with Windows.
+- **Native Win32 & HiDPI** — Written in pure Rust (`windows` crate), Bytes/s ↔ Mbps toggle, opacity, refresh rate (`0.5s / 1s / 2s`), lock position, click-through mode, Start with Windows, and built-in **Check for Updates** (with daily silent auto-check).
 
 ## Install
 

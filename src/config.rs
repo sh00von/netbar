@@ -45,6 +45,8 @@ pub struct AppConfig {
     /// Selected network adapter LUID (0 = Auto / All active hardware adapters)
     pub adapter_luid: u64,
     pub autostart_initialized: bool,
+    pub auto_check_updates: bool,
+    pub last_update_check: String,
     pub colors: ColorOverrides,
 }
 
@@ -65,6 +67,8 @@ impl Default for AppConfig {
             show_border: false,
             adapter_luid: 0,
             autostart_initialized: false,
+            auto_check_updates: true,
+            last_update_check: String::new(),
             colors: ColorOverrides::default(),
         }
     }
@@ -142,6 +146,12 @@ impl AppConfig {
                     "autostart_initialized" => {
                         cfg.autostart_initialized = val == "true" || val == "1";
                     }
+                    "auto_check_updates" => {
+                        cfg.auto_check_updates = val == "true" || val == "1";
+                    }
+                    "last_update_check" => {
+                        cfg.last_update_check = val.to_string();
+                    }
                     "color_bg" => cfg.colors.bg = non_empty,
                     "color_down" => cfg.colors.down = non_empty,
                     "color_up" => cfg.colors.up = non_empty,
@@ -182,6 +192,8 @@ impl AppConfig {
             "autostart_initialized={}\n",
             self.autostart_initialized
         ));
+        out.push_str(&format!("auto_check_updates={}\n", self.auto_check_updates));
+        out.push_str(&format!("last_update_check={}\n", self.last_update_check));
         out.push_str(
             "\n# Optional custom hex color overrides (#RRGGBB). Leave blank for theme defaults.\n",
         );
