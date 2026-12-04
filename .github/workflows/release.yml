@@ -28,16 +28,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\netbar.exe dist\netbar-x86_64-portable.exe
 
+      - name: Extract release version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
-          iscc installer\netbar.iss
+          iscc /DMyAppVersion=${{ steps.ver.outputs.version }} installer\netbar.iss
 
       - name: Build WiX MSI installer
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 4.*
-          wix build -arch x64 installer\netbar.wxs -o dist\netbar-x86_64.msi
+          wix build -arch x64 -d Version=${{ steps.ver.outputs.version }} installer\netbar.wxs -o dist\netbar-x86_64.msi
 
       - name: Generate SHA-256 checksums
         shell: pwsh

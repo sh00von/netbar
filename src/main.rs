@@ -40,10 +40,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    LWA_ALPHA, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED,
+    LWA_ALPHA, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT,
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -462,7 +462,8 @@ unsafe fn snap_to_monitor_edges(x: i32, y: i32, width: i32, height: i32) -> (i32
 
 fn format_tooltip(m: &MetricsSnapshot, use_bits: bool) -> String {
     format!(
-        "NetBar  ↓ {}  ↑ {}\nCPU {:.0}%  |  RAM {:.0}% ({:.1}/{:.1} GB)",
+        "NetBar v{}  ↓ {}  ↑ {}\nCPU {:.0}%  |  RAM {:.0}% ({:.1}/{:.1} GB)",
+        env!("CARGO_PKG_VERSION"),
         format_speed(m.down_bps, use_bits),
         format_speed(m.up_bps, use_bits),
         m.cpu_pct.round(),
@@ -526,6 +527,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let visible = !st.user_hidden;
     let autostart = is_autostart_enabled();
     let check = |cond: bool| if cond { MF_CHECKED } else { MF_UNCHECKED };
+
+    let ver_label: Vec<u16> = format!("NetBar v{}", env!("CARGO_PKG_VERSION"))
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(ver_label.as_ptr()));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
     let _ = AppendMenuW(
         menu,

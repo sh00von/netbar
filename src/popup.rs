@@ -88,7 +88,8 @@ pub fn paint_popup(
 
         // 1. Header
         SetTextColor(mem_dc, pal.text);
-        draw_text(mem_dc, "NetBar", pad, s(8), pad + s(90), s(24), DT_LEFT);
+        let title = format!("NetBar v{}", env!("CARGO_PKG_VERSION"));
+        draw_text(mem_dc, &title, pad, s(8), pad + s(120), s(24), DT_LEFT);
 
         SelectObject(mem_dc, fonts.stat_label);
         SetTextColor(mem_dc, pal.muted);
@@ -99,7 +100,7 @@ pub fn paint_popup(
         draw_text(
             mem_dc,
             &peak_str,
-            pad + s(90),
+            pad + s(120),
             s(8),
             inner_r,
             s(24),

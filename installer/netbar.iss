@@ -2,7 +2,9 @@
 ; Build with: iscc installer\netbar.iss
 
 #define MyAppName "NetBar"
-#define MyAppVersion "0.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "NetBar Contributors"
 #define MyAppURL "https://github.com/sh00von/netbar"
 #define MyAppExeName "netbar.exe"

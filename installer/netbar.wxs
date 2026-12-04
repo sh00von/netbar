@@ -1,7 +1,10 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?ifndef Version?>
+    <?define Version = "1.0.0" ?>
+  <?endif?>
   <Package Name="NetBar"
            Manufacturer="NetBar Contributors"
-           Version="0.1.0"
+           Version="$(var.Version)"
            UpgradeCode="8D6D4A92-4D9A-4F6B-9E8F-7B3A92F64E11"
            Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of NetBar is already installed." />
