@@ -1,7 +1,7 @@
 # Winget manifest template (submit to https://github.com/microsoft/winget-pkgs)
 # Replace YOUR_USERNAME and InstallerSha256 after publishing your first GitHub Release.
 PackageIdentifier: NetBar.NetBar
-PackageVersion: 1.0.1
+PackageVersion: 1.0.2
 PackageLocale: en-US
 Publisher: Md. Minaruzzaman Shovon
 PublisherUrl: https://shovon.bd
@@ -21,7 +21,7 @@ Installers:
   - Architecture: x64
     InstallerType: wix
     Scope: user
-    InstallerUrl: https://github.com/sh00von/netbar/releases/download/v1.0.1/netbar-x86_64.msi
-    InstallerSha256: 6D2CA1C32F590E42B15344A197DC3B8A544A5A08E6709FA75508DF84CC1C8D1B
+    InstallerUrl: https://github.com/sh00von/netbar/releases/download/v1.0.2/netbar-x86_64.msi
+    InstallerSha256: F3793F22D9BA8367F538AC9D716A30FF477EF315FF154F27A454062BA6C41FE5
 ManifestType: singleton
 ManifestVersion: 1.6.0
