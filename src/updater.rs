@@ -1,8 +1,9 @@
 use windows::core::{w, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_LOCATION,
 };
 
 pub const RELEASES_PAGE_URL: &str = "https://github.com/sh00von/netbar/releases/latest";
@@ -14,25 +15,28 @@ pub enum UpdateCheckOutcome {
     Failed,
 }
 
-/// Checks GitHub's latest release API via native WinHTTP (zero extra TLS/HTTP crates).
+/// Checks the latest GitHub release by inspecting the 302 Location redirect of
+/// `https://github.com/sh00von/netbar/releases/latest` (no `api.github.com` rate limits!).
 pub fn check_latest_release() -> UpdateCheckOutcome {
-    let Some(body) = fetch_github_latest_json() else {
+    let Some(location) = fetch_latest_release_redirect() else {
         return UpdateCheckOutcome::Failed;
     };
-    let Some(tag) = extract_json_string(&body, "tag_name") else {
+    let Some(tag) = extract_tag_from_release_url(&location) else {
         return UpdateCheckOutcome::Failed;
     };
-    let url = extract_json_string(&body, "html_url").unwrap_or_else(|| RELEASES_PAGE_URL.into());
 
     let current = env!("CARGO_PKG_VERSION");
     if is_newer_version(current, &tag) {
-        UpdateCheckOutcome::UpdateAvailable { latest: tag, url }
+        UpdateCheckOutcome::UpdateAvailable {
+            latest: tag,
+            url: location,
+        }
     } else {
         UpdateCheckOutcome::UpToDate
     }
 }
 
-fn fetch_github_latest_json() -> Option<String> {
+fn fetch_latest_release_redirect() -> Option<String> {
     unsafe {
         let ua: Vec<u16> = format!("NetBar/{}", env!("CARGO_PKG_VERSION"))
             .encode_utf16()
@@ -51,7 +55,7 @@ fn fetch_github_latest_json() -> Option<String> {
         }
         let _ = WinHttpSetTimeouts(session, 5000, 5000, 5000, 8000);
 
-        let connect = WinHttpConnect(session, w!("api.github.com"), 443, 0);
+        let connect = WinHttpConnect(session, w!("github.com"), 443, 0);
         if connect.is_null() {
             let _ = WinHttpCloseHandle(session);
             return None;
@@ -59,8 +63,8 @@ fn fetch_github_latest_json() -> Option<String> {
 
         let request = WinHttpOpenRequest(
             connect,
-            w!("GET"),
-            w!("/repos/sh00von/netbar/releases/latest"),
+            w!("HEAD"),
+            w!("/sh00von/netbar/releases/latest"),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
@@ -72,33 +76,36 @@ fn fetch_github_latest_json() -> Option<String> {
             return None;
         }
 
+        // Disable auto-redirect so we read the 302 Location header directly
+        let disable_flag = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+        let _ = WinHttpSetOption(
+            Some(request),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&disable_flag),
+        );
+
         let sent = WinHttpSendRequest(request, None, None, 0, 0, 0).is_ok()
             && WinHttpReceiveResponse(request, std::ptr::null_mut()).is_ok();
 
-        let mut data = Vec::new();
+        let mut location = None;
         if sent {
-            loop {
-                let mut avail: u32 = 0;
-                if WinHttpQueryDataAvailable(request, &mut avail).is_err() || avail == 0 {
-                    break;
-                }
-                let to_read = avail.min(16384) as usize;
-                let mut chunk = vec![0u8; to_read];
-                let mut read: u32 = 0;
-                if WinHttpReadData(
-                    request,
-                    chunk.as_mut_ptr() as *mut _,
-                    to_read as u32,
-                    &mut read,
-                )
-                .is_err()
-                    || read == 0
-                {
-                    break;
-                }
-                data.extend_from_slice(&chunk[..read as usize]);
-                if data.len() > 256 * 1024 {
-                    break;
+            let mut buf = [0u16; 512];
+            let mut buf_bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
+            if WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_LOCATION,
+                PCWSTR::null(),
+                Some(buf.as_mut_ptr() as *mut _),
+                &mut buf_bytes,
+                std::ptr::null_mut(),
+            )
+            .is_ok()
+            {
+                let wchar_len = (buf_bytes as usize) / std::mem::size_of::<u16>();
+                let raw = String::from_utf16_lossy(&buf[..wchar_len]);
+                let trimmed = raw.trim_end_matches('\0').trim().to_string();
+                if !trimmed.is_empty() {
+                    location = Some(trimmed);
                 }
             }
         }
@@ -107,40 +114,20 @@ fn fetch_github_latest_json() -> Option<String> {
         let _ = WinHttpCloseHandle(connect);
         let _ = WinHttpCloseHandle(session);
 
-        if data.is_empty() {
-            None
-        } else {
-            String::from_utf8(data).ok()
-        }
+        location
     }
 }
 
-/// Minimal zero-dependency extractor for top-level `"key":"value"` JSON strings.
-pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    if !after_colon.starts_with('"') {
-        return None;
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url.find(marker)?;
+    let rest = &url[idx + marker.len()..];
+    let tag = rest.split(['?', '#', '/']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
     }
-    let inner = &after_colon[1..];
-    let mut out = String::new();
-    let mut escaped = false;
-    for ch in inner.chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
-        }
-    }
-    None
 }
 
 fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
@@ -165,24 +152,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_tag_and_url_from_github_json() {
-        let sample = r#"{"url":"https://api.github.com","html_url":"https://github.com/sh00von/netbar/releases/tag/v1.1.0","tag_name":"v1.1.0"}"#;
+    fn extracts_tag_from_redirect_location() {
         assert_eq!(
-            extract_json_string(sample, "tag_name").as_deref(),
-            Some("v1.1.0")
+            extract_tag_from_release_url("https://github.com/sh00von/netbar/releases/tag/v1.0.2")
+                .as_deref(),
+            Some("v1.0.2")
         );
         assert_eq!(
-            extract_json_string(sample, "html_url").as_deref(),
-            Some("https://github.com/sh00von/netbar/releases/tag/v1.1.0")
+            extract_tag_from_release_url(
+                "https://github.com/sh00von/netbar/releases/tag/v2.1.0?foo=bar"
+            )
+            .as_deref(),
+            Some("v2.1.0")
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/sh00von/netbar/releases"),
+            None
         );
     }
 
     #[test]
     fn compares_semver_correctly() {
         assert!(is_newer_version("1.0.0", "v1.0.1"));
-        assert!(is_newer_version("1.0.0", "v1.1.0"));
-        assert!(is_newer_version("1.0.0", "v2.0.0"));
-        assert!(!is_newer_version("1.0.0", "v1.0.0"));
+        assert!(is_newer_version("1.0.2", "v1.1.0"));
+        assert!(is_newer_version("1.0.2", "v2.0.0"));
+        assert!(!is_newer_version("1.0.2", "v1.0.2"));
         assert!(!is_newer_version("1.2.0", "v1.1.9"));
     }
 }
