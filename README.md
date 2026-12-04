@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" alt="NetBar Logo" width="84" />
+
 # NetBar
 
 **Ultra-lightweight native Rust network, CPU, and RAM monitor for Windows 10 & 11.**
