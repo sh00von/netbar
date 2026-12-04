@@ -10,7 +10,11 @@
 [![Size](https://img.shields.io/badge/binary-~207%20KB-111316?style=flat)](https://github.com/sh00von/netbar/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
 
-*Single ~207 KB executable · ~10 MB RAM · < 0.1% CPU · Zero dependencies*
+*Single ~230 KB executable · ~10 MB RAM · < 0.1% CPU · Zero dependencies*
+
+<br />
+
+![NetBar Themes & Stats Popup Preview](assets/preview.png)
 
 </div>
 
