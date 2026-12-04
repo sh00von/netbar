@@ -1,0 +1,609 @@
+use crate::config::DailyUsage;
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, FILETIME};
+use windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetAdaptersAddresses, GetIfTable2, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+    MIB_IF_TABLE2,
+};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::GetSystemTimes;
+
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+const IF_TYPE_TUNNEL: u32 = 131;
+pub const HISTORY_LEN: usize = 60;
+
+#[derive(Debug, Clone)]
+pub struct AdapterInfo {
+    pub luid: u64,
+    pub name: String,
+    pub ipv4: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetricsSnapshot {
+    pub down_bps: f64,
+    pub up_bps: f64,
+    pub cpu_pct: f32,
+    pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub session_down_bytes: u64,
+    pub session_up_bytes: u64,
+    pub today_down_bytes: u64,
+    pub today_up_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpeedHistory {
+    pub down: VecDeque<f64>,
+    pub up: VecDeque<f64>,
+}
+
+impl SpeedHistory {
+    pub fn new() -> Self {
+        Self {
+            down: VecDeque::with_capacity(HISTORY_LEN),
+            up: VecDeque::with_capacity(HISTORY_LEN),
+        }
+    }
+
+    pub fn push(&mut self, down_bps: f64, up_bps: f64) {
+        if self.down.len() >= HISTORY_LEN {
+            self.down.pop_front();
+        }
+        if self.up.len() >= HISTORY_LEN {
+            self.up.pop_front();
+        }
+        self.down.push_back(down_bps.max(0.0));
+        self.up.push_back(up_bps.max(0.0));
+    }
+
+    pub fn peak_bps(&self) -> f64 {
+        let max_d = self.down.iter().copied().fold(0.0_f64, f64::max);
+        let max_u = self.up.iter().copied().fold(0.0_f64, f64::max);
+        max_d.max(max_u)
+    }
+}
+
+pub struct MetricsSampler {
+    last_time: Instant,
+    last_in_octets: u64,
+    last_out_octets: u64,
+    last_idle: u64,
+    last_kernel: u64,
+    last_user: u64,
+    selected_luid: u64,
+    session_down: u64,
+    session_up: u64,
+    daily: DailyUsage,
+    ticks_since_save: u32,
+    pub history: SpeedHistory,
+    pub adapters: Vec<AdapterInfo>,
+}
+
+impl MetricsSampler {
+    pub fn new(selected_luid: u64) -> Self {
+        let (in_octets, out_octets) = read_network_octets(selected_luid);
+        let (idle, kernel, user) = read_cpu_times();
+        let daily = DailyUsage::load_today();
+        let adapters = list_active_adapters();
+        Self {
+            last_time: Instant::now(),
+            last_in_octets: in_octets,
+            last_out_octets: out_octets,
+            last_idle: idle,
+            last_kernel: kernel,
+            last_user: user,
+            selected_luid,
+            session_down: 0,
+            session_up: 0,
+            daily,
+            ticks_since_save: 0,
+            history: SpeedHistory::new(),
+            adapters,
+        }
+    }
+
+    pub fn set_adapter_luid(&mut self, luid: u64) {
+        if self.selected_luid != luid {
+            self.selected_luid = luid;
+            let (in_octets, out_octets) = read_network_octets(luid);
+            self.last_in_octets = in_octets;
+            self.last_out_octets = out_octets;
+            self.last_time = Instant::now();
+            self.history = SpeedHistory::new();
+        }
+    }
+
+    pub fn refresh_adapters(&mut self) {
+        self.adapters = list_active_adapters();
+    }
+
+    pub fn selected_adapter_label(&self) -> (String, String) {
+        if self.selected_luid == 0 {
+            let ip = self
+                .adapters
+                .iter()
+                .find_map(|a| a.ipv4.clone())
+                .unwrap_or_else(|| "No IPv4".into());
+            ("Auto (All Active)".into(), ip)
+        } else if let Some(a) = self.adapters.iter().find(|a| a.luid == self.selected_luid) {
+            (
+                a.name.clone(),
+                a.ipv4.clone().unwrap_or_else(|| "No IPv4".into()),
+            )
+        } else {
+            ("Auto (All Active)".into(), "No IPv4".into())
+        }
+    }
+
+    pub fn cycle_adapter(&mut self) -> u64 {
+        self.refresh_adapters();
+        if self.adapters.is_empty() {
+            self.set_adapter_luid(0);
+            return 0;
+        }
+        let next = if self.selected_luid == 0 {
+            self.adapters[0].luid
+        } else if let Some(idx) = self
+            .adapters
+            .iter()
+            .position(|a| a.luid == self.selected_luid)
+        {
+            if idx + 1 < self.adapters.len() {
+                self.adapters[idx + 1].luid
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        self.set_adapter_luid(next);
+        next
+    }
+
+    pub fn save_usage(&self) {
+        self.daily.save();
+    }
+
+    pub fn sample(&mut self) -> MetricsSnapshot {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_time).as_secs_f64();
+        let (in_octets, out_octets) = read_network_octets(self.selected_luid);
+        let (idle, kernel, user) = read_cpu_times();
+        let (ram_pct, ram_used_gb, ram_total_gb) = read_memory();
+
+        let mut down_bps = 0.0;
+        let mut up_bps = 0.0;
+        let mut cpu_pct = 0.0;
+
+        if elapsed > 0.05 {
+            let mut delta_in = 0u64;
+            let mut delta_out = 0u64;
+
+            if in_octets >= self.last_in_octets {
+                delta_in = in_octets - self.last_in_octets;
+                down_bps = delta_in as f64 / elapsed;
+            }
+            if out_octets >= self.last_out_octets {
+                delta_out = out_octets - self.last_out_octets;
+                up_bps = delta_out as f64 / elapsed;
+            }
+
+            self.session_down = self.session_down.saturating_add(delta_in);
+            self.session_up = self.session_up.saturating_add(delta_out);
+            self.daily.add_bytes(delta_in, delta_out);
+
+            let idle_delta = idle.saturating_sub(self.last_idle);
+            let kernel_delta = kernel.saturating_sub(self.last_kernel);
+            let user_delta = user.saturating_sub(self.last_user);
+            let total_delta = kernel_delta.saturating_add(user_delta);
+            if total_delta > 0 {
+                let busy = total_delta.saturating_sub(idle_delta);
+                cpu_pct = ((busy as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0) as f32;
+            }
+        }
+
+        self.last_time = now;
+        self.last_in_octets = in_octets;
+        self.last_out_octets = out_octets;
+        self.last_idle = idle;
+        self.last_kernel = kernel;
+        self.last_user = user;
+
+        self.history.push(down_bps, up_bps);
+
+        self.ticks_since_save += 1;
+        if self.ticks_since_save >= 15 {
+            self.ticks_since_save = 0;
+            self.daily.save();
+        }
+
+        MetricsSnapshot {
+            down_bps,
+            up_bps,
+            cpu_pct,
+            ram_pct,
+            ram_used_gb,
+            ram_total_gb,
+            session_down_bytes: self.session_down,
+            session_up_bytes: self.session_up,
+            today_down_bytes: self.daily.down_bytes,
+            today_up_bytes: self.daily.up_bytes,
+        }
+    }
+}
+
+fn read_network_octets(selected_luid: u64) -> (u64, u64) {
+    unsafe {
+        let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table_ptr).is_err() || table_ptr.is_null() {
+            return (0, 0);
+        }
+
+        let table = &*table_ptr;
+        let count = table.NumEntries as usize;
+        let rows: &[MIB_IF_ROW2] = std::slice::from_raw_parts(table.Table.as_ptr(), count);
+
+        if selected_luid != 0 {
+            let mut found = None;
+            for row in rows {
+                if row.InterfaceLuid.Value == selected_luid {
+                    found = Some((row.InOctets, row.OutOctets));
+                    break;
+                }
+            }
+            FreeMibTable(table_ptr as *const _);
+            if let Some(pair) = found {
+                return pair;
+            }
+            // Fall through to auto if adapter disappeared
+            return read_network_octets(0);
+        }
+
+        let mut hw_in: u64 = 0;
+        let mut hw_out: u64 = 0;
+        let mut hw_found = false;
+
+        let mut fallback_in: u64 = 0;
+        let mut fallback_out: u64 = 0;
+
+        for row in rows {
+            if row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
+                continue;
+            }
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let is_hardware = (flags & 0x01) != 0;
+            let is_filter = (flags & 0x02) != 0;
+            if is_filter {
+                continue;
+            }
+
+            if is_hardware {
+                hw_found = true;
+                hw_in = hw_in.saturating_add(row.InOctets);
+                hw_out = hw_out.saturating_add(row.OutOctets);
+            } else {
+                fallback_in = fallback_in.saturating_add(row.InOctets);
+                fallback_out = fallback_out.saturating_add(row.OutOctets);
+            }
+        }
+
+        FreeMibTable(table_ptr as *const _);
+
+        if hw_found {
+            (hw_in, hw_out)
+        } else {
+            (fallback_in, fallback_out)
+        }
+    }
+}
+
+/// Enumerates active non-loopback network adapters with friendly names and IPv4 addresses.
+pub fn list_active_adapters() -> Vec<AdapterInfo> {
+    unsafe {
+        let ipv4_map = read_adapter_ipv4_map();
+
+        let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table_ptr).is_err() || table_ptr.is_null() {
+            return Vec::new();
+        }
+
+        let table = &*table_ptr;
+        let count = table.NumEntries as usize;
+        let rows: &[MIB_IF_ROW2] = std::slice::from_raw_parts(table.Table.as_ptr(), count);
+
+        let mut out = Vec::new();
+        for row in rows {
+            if row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
+                continue;
+            }
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let is_filter = (flags & 0x02) != 0;
+            if is_filter {
+                continue;
+            }
+
+            let luid = row.InterfaceLuid.Value;
+            let (friendly, ipv4) = ipv4_map
+                .get(&luid)
+                .cloned()
+                .unwrap_or_else(|| (utf16_z(&row.Alias), None));
+
+            let name = if friendly.is_empty() {
+                utf16_z(&row.Description)
+            } else {
+                friendly
+            };
+
+            if !name.is_empty() {
+                out.push(AdapterInfo { luid, name, ipv4 });
+            }
+        }
+
+        FreeMibTable(table_ptr as *const _);
+        out
+    }
+}
+
+fn utf16_z(slice: &[u16]) -> String {
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf16_lossy(&slice[..end]).trim().to_string()
+}
+
+unsafe fn read_adapter_ipv4_map() -> HashMap<u64, (String, Option<String>)> {
+    let mut map = HashMap::new();
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 16384;
+    let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+
+    let mut res = GetAdaptersAddresses(
+        AF_INET.0 as u32,
+        flags,
+        None,
+        Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+        &mut buf_len,
+    );
+    if res == ERROR_BUFFER_OVERFLOW.0 {
+        buf.resize(buf_len as usize, 0);
+        res = GetAdaptersAddresses(
+            AF_INET.0 as u32,
+            flags,
+            None,
+            Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+            &mut buf_len,
+        );
+    }
+    if res != 0 {
+        return map;
+    }
+
+    let mut ptr = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !ptr.is_null() {
+        let addr = &*ptr;
+        let luid = addr.Luid.Value;
+        let name = if !addr.FriendlyName.is_null() {
+            addr.FriendlyName.to_string().unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut ip_str = None;
+        let mut ua = addr.FirstUnicastAddress;
+        while !ua.is_null() {
+            let sa = (*ua).Address.lpSockaddr;
+            if !sa.is_null() && (*sa).sa_family == AF_INET {
+                let sin = &*(sa as *const SOCKADDR_IN);
+                let b = sin.sin_addr.S_un.S_addr.to_ne_bytes();
+                ip_str = Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]));
+                break;
+            }
+            ua = (*ua).Next;
+        }
+
+        map.insert(luid, (name, ip_str));
+        ptr = addr.Next;
+    }
+
+    map
+}
+
+#[inline]
+fn filetime_to_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+fn read_cpu_times() -> (u64, u64, u64) {
+    unsafe {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        if GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_ok() {
+            (
+                filetime_to_u64(idle),
+                filetime_to_u64(kernel),
+                filetime_to_u64(user),
+            )
+        } else {
+            (0, 0, 0)
+        }
+    }
+}
+
+fn read_memory() -> (f32, f32, f32) {
+    unsafe {
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut status).is_ok() && status.ullTotalPhys > 0 {
+            let total = status.ullTotalPhys as f64;
+            let used = status.ullTotalPhys.saturating_sub(status.ullAvailPhys) as f64;
+            let pct = ((used / total) * 100.0).clamp(0.0, 100.0) as f32;
+            const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+            (pct, (used / GIB) as f32, (total / GIB) as f32)
+        } else {
+            (0.0, 0.0, 0.0)
+        }
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{} B", bytes)
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+pub fn format_speed(bps: f64, use_bits: bool) -> String {
+    if use_bits {
+        let bits = bps * 8.0;
+        const KB: f64 = 1000.0;
+        const MB: f64 = 1_000_000.0;
+        const GB: f64 = 1_000_000_000.0;
+        if bits < KB {
+            format!("{:.0} bps", bits.max(0.0))
+        } else if bits < MB {
+            let kb = bits / KB;
+            if kb < 100.0 {
+                format!("{:.1} Kbps", kb)
+            } else {
+                format!("{:.0} Kbps", kb)
+            }
+        } else if bits < GB {
+            let mb = bits / MB;
+            if mb < 10.0 {
+                format!("{:.2} Mbps", mb)
+            } else if mb < 100.0 {
+                format!("{:.1} Mbps", mb)
+            } else {
+                format!("{:.0} Mbps", mb)
+            }
+        } else {
+            format!("{:.2} Gbps", bits / GB)
+        }
+    } else {
+        const KB: f64 = 1024.0;
+        const MB: f64 = 1024.0 * 1024.0;
+        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+        if bps < KB {
+            format!("{:.0} B/s", bps.max(0.0))
+        } else if bps < MB {
+            let kb = bps / KB;
+            if kb < 100.0 {
+                format!("{:.1} KB/s", kb)
+            } else {
+                format!("{:.0} KB/s", kb)
+            }
+        } else if bps < GB {
+            let mb = bps / MB;
+            if mb < 10.0 {
+                format!("{:.2} MB/s", mb)
+            } else if mb < 100.0 {
+                format!("{:.1} MB/s", mb)
+            } else {
+                format!("{:.0} MB/s", mb)
+            }
+        } else {
+            format!("{:.2} GB/s", bps / GB)
+        }
+    }
+}
+
+pub fn format_speed_compact(bps: f64, use_bits: bool) -> String {
+    if use_bits {
+        let bits = bps * 8.0;
+        const KB: f64 = 1000.0;
+        const MB: f64 = 1_000_000.0;
+        const GB: f64 = 1_000_000_000.0;
+        if bits < KB {
+            format!("{:.0}b", bits.max(0.0))
+        } else if bits < MB {
+            let kb = bits / KB;
+            if kb < 10.0 {
+                format!("{:.1}Kb", kb)
+            } else {
+                format!("{:.0}Kb", kb)
+            }
+        } else if bits < GB {
+            let mb = bits / MB;
+            if mb < 10.0 {
+                format!("{:.1}Mb", mb)
+            } else {
+                format!("{:.0}Mb", mb)
+            }
+        } else {
+            format!("{:.1}Gb", bits / GB)
+        }
+    } else {
+        const KB: f64 = 1024.0;
+        const MB: f64 = 1024.0 * 1024.0;
+        const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+        if bps < KB {
+            format!("{:.0}B", bps.max(0.0))
+        } else if bps < MB {
+            let kb = bps / KB;
+            if kb < 10.0 {
+                format!("{:.1}K", kb)
+            } else {
+                format!("{:.0}K", kb)
+            }
+        } else if bps < GB {
+            let mb = bps / MB;
+            if mb < 100.0 {
+                format!("{:.1}M", mb)
+            } else {
+                format!("{:.0}M", mb)
+            }
+        } else {
+            format!("{:.1}G", bps / GB)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_formatting_bytes_and_bits() {
+        assert_eq!(format_speed_compact(0.0, false), "0B");
+        assert_eq!(format_speed_compact(1536.0, false), "1.5K");
+        assert_eq!(format_speed_compact(12.4 * 1024.0 * 1024.0, false), "12.4M");
+        assert_eq!(format_speed_compact(125_000.0, true), "1.0Mb");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+
+    #[test]
+    fn history_caps_at_60_and_tracks_peak() {
+        let mut h = SpeedHistory::new();
+        for i in 0..80 {
+            h.push(i as f64 * 100.0, i as f64 * 50.0);
+        }
+        assert_eq!(h.down.len(), HISTORY_LEN);
+        assert_eq!(h.up.len(), HISTORY_LEN);
+        assert_eq!(h.peak_bps(), 7900.0);
+    }
+}

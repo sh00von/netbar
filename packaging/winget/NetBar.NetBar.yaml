@@ -1,0 +1,26 @@
+# Winget manifest template (submit to https://github.com/microsoft/winget-pkgs)
+# Replace YOUR_USERNAME and InstallerSha256 after publishing your first GitHub Release.
+PackageIdentifier: NetBar.NetBar
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: NetBar Contributors
+PackageName: NetBar
+License: MIT
+ShortDescription: Ultra-lightweight native Rust network, CPU, and RAM monitor for Windows.
+PackageUrl: https://github.com/sh00von/netbar
+Tags:
+  - network
+  - bandwidth
+  - speed-monitor
+  - taskbar
+  - cpu
+  - ram
+  - rust
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    Scope: user
+    InstallerUrl: https://github.com/sh00von/netbar/releases/download/v0.1.0/netbar-setup-x86_64.exe
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE
+ManifestType: singleton
+ManifestVersion: 1.6.0
