@@ -33,10 +33,16 @@ jobs:
         run: |
           iscc installer\netbar.iss
 
+      - name: Build WiX MSI installer
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 4.*
+          wix build -arch x64 installer\netbar.wxs -o dist\netbar-x86_64.msi
+
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          Get-FileHash dist\*.exe -Algorithm SHA256 |
+          Get-FileHash dist\*.exe, dist\*.msi -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist\SHA256SUMS.txt
 
@@ -45,6 +51,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/netbar-x86_64-portable.exe
+            dist/netbar-x86_64.msi
             dist/netbar-setup-x86_64.exe
+            dist/netbar-x86_64-portable.exe
             dist/SHA256SUMS.txt

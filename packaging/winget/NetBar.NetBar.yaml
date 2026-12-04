@@ -18,9 +18,9 @@ Tags:
   - rust
 Installers:
   - Architecture: x64
-    InstallerType: inno
+    InstallerType: wix
     Scope: user
-    InstallerUrl: https://github.com/sh00von/netbar/releases/download/v0.1.0/netbar-setup-x86_64.exe
+    InstallerUrl: https://github.com/sh00von/netbar/releases/download/v0.1.0/netbar-x86_64.msi
     InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE
 ManifestType: singleton
 ManifestVersion: 1.6.0

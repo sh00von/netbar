@@ -1,0 +1,55 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="NetBar"
+           Manufacturer="NetBar Contributors"
+           Version="0.1.0"
+           UpgradeCode="8D6D4A92-4D9A-4F6B-9E8F-7B3A92F64E11"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NetBar is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="NetBar" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="NetBar" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="NetBarExe" Guid="A1B2C3D4-5E6F-47A8-9B0C-1D2E3F4A5B6C">
+        <File Id="NetBarBinary" Source="target\release\netbar.exe" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="NetBar"
+                       Value="&quot;[INSTALLFOLDER]netbar.exe&quot;"
+                       Type="string"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents" Directory="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="F1E2D3C4-B5A6-4798-8A7B-6C5D4E3F2A1B">
+        <Shortcut Id="NetBarStartShortcut"
+                  Name="NetBar"
+                  Description="Ultra-lightweight network, CPU, and RAM monitor"
+                  Target="[INSTALLFOLDER]netbar.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\NetBar"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="NetBar" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>

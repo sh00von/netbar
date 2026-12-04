@@ -28,7 +28,8 @@
 
 ### Download (Recommended)
 Grab the latest release from [**GitHub Releases**](https://github.com/sh00von/netbar/releases/latest):
-- **`netbar-setup-x86_64.exe`** — Per-user Windows installer (no admin prompt, Start with Windows pre-checked)
+- **`netbar-x86_64.msi`** — Native Windows Installer (per-user, no admin prompt, auto-starts with Windows)
+- **`netbar-setup-x86_64.exe`** — Wizard installer
 - **`netbar-x86_64-portable.exe`** — Single portable `.exe`, run anywhere
 
 ### Build from Source
