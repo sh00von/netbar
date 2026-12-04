@@ -3,7 +3,8 @@
 PackageIdentifier: NetBar.NetBar
 PackageVersion: 1.0.0
 PackageLocale: en-US
-Publisher: NetBar Contributors
+Publisher: Md. Minaruzzaman Shovon
+PublisherUrl: https://shovon.bd
 PackageName: NetBar
 License: MIT
 ShortDescription: Ultra-lightweight native Rust network, CPU, and RAM monitor for Windows.

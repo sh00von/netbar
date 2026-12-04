@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 pub const POPUP_BASE_W: i32 = 260;
-pub const POPUP_BASE_H: i32 = 226;
+pub const POPUP_BASE_H: i32 = 244;
 
 pub fn popup_scaled_size(dpi: u32) -> (i32, i32) {
     (scale_px(POPUP_BASE_W, dpi), scale_px(POPUP_BASE_H, dpi))
@@ -34,6 +34,16 @@ pub fn taskmgr_btn_rect(dpi: u32) -> RECT {
         top: s(196),
         right: s(POPUP_BASE_W - 12),
         bottom: s(216),
+    }
+}
+
+pub fn author_footer_rect(dpi: u32) -> RECT {
+    let s = |v: i32| scale_px(v, dpi);
+    RECT {
+        left: s(12),
+        top: s(221),
+        right: s(POPUP_BASE_W - 12),
+        bottom: s(238),
     }
 }
 
@@ -286,6 +296,20 @@ pub fn paint_popup(
             btn.top,
             btn.right,
             btn.bottom,
+            DT_CENTER,
+        );
+
+        // 7. Developer credit footer (clickable -> https://shovon.bd)
+        let footer = author_footer_rect(dpi);
+        SelectObject(mem_dc, fonts.stat_label);
+        SetTextColor(mem_dc, pal.muted);
+        draw_text(
+            mem_dc,
+            "Md. Minaruzzaman Shovon · shovon.bd",
+            footer.left,
+            footer.top,
+            footer.right,
+            footer.bottom,
             DT_CENTER,
         );
 

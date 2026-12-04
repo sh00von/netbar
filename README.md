@@ -50,6 +50,11 @@ cargo build --release
 
 > Custom themes & options live in `%APPDATA%\NetBar\config.ini` (Right-click → **Config → Open config.ini**).
 
+## Author
+
+**Md. Minaruzzaman Shovon**  
+[shovon.bd](https://shovon.bd) · [minar.svn@gmail.com](mailto:minar.svn@gmail.com) · [@sh00von](https://github.com/sh00von)
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © Md. Minaruzzaman Shovon

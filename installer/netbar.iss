@@ -5,7 +5,7 @@
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
-#define MyAppPublisher "NetBar Contributors"
+#define MyAppPublisher "Md. Minaruzzaman Shovon"
 #define MyAppURL "https://github.com/sh00von/netbar"
 #define MyAppExeName "netbar.exe"
 

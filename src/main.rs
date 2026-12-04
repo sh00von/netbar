@@ -8,7 +8,10 @@ mod theme;
 
 use config::{is_autostart_enabled, is_system_light_theme, set_autostart, AppConfig};
 use metrics::{format_speed, MetricsSampler, MetricsSnapshot};
-use popup::{adapter_row_rect, paint_popup, popup_scaled_size, rect_contains, taskmgr_btn_rect};
+use popup::{
+    adapter_row_rect, author_footer_rect, paint_popup, popup_scaled_size, rect_contains,
+    taskmgr_btn_rect,
+};
 use render::{create_tray_icon, paint_widget, scale_px, scaled_size, FontSet};
 use theme::resolve_palette;
 
@@ -837,6 +840,7 @@ unsafe extern "system" fn popup_wnd_proc(
             let st = state_mut();
             let ad_rect = adapter_row_rect(st.dpi);
             let btn_rect = taskmgr_btn_rect(st.dpi);
+            let footer_rect = author_footer_rect(st.dpi);
 
             if rect_contains(&ad_rect, x, y) {
                 let next_luid = st.sampler.cycle_adapter();
@@ -850,6 +854,16 @@ unsafe extern "system" fn popup_wnd_proc(
                     None,
                     w!("open"),
                     w!("taskmgr.exe"),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOW,
+                );
+            } else if rect_contains(&footer_rect, x, y) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("https://shovon.bd"),
                     PCWSTR::null(),
                     PCWSTR::null(),
                     SW_SHOW,

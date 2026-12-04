@@ -2,7 +2,10 @@
 name = "netbar"
 version = "1.0.0"
 edition = "2021"
+authors = ["Md. Minaruzzaman Shovon <minar.svn@gmail.com>"]
 license = "MIT"
+homepage = "https://shovon.bd"
+repository = "https://github.com/sh00von/netbar"
 description = "Ultra-lightweight native Rust network, CPU, and RAM monitor for Windows"
 keywords = ["windows", "network", "monitor", "taskbar", "system-monitor"]
 categories = ["os::windows-apis", "command-line-utilities"]
