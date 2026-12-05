@@ -11,6 +11,8 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat)](https://github.com/sh00von/netbar/releases)
 [![Size](https://img.shields.io/badge/binary-~207%20KB-111316?style=flat)](https://github.com/sh00von/netbar/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/sh00von/netbar?style=social)](https://github.com/sh00von/netbar/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/sh00von/netbar?style=social)](https://github.com/sh00von/netbar/network/members)
 
 *Single ~230 KB executable · ~10 MB RAM · < 0.1% CPU · Zero dependencies*
 
