@@ -14,6 +14,8 @@
 
 *Single ~230 KB executable · ~10 MB RAM · < 0.1% CPU · Zero dependencies*
 
+> ⭐ If you find NetBar useful, please **star this repo** — and **fork it** to make it your own!
+
 <br />
 
 ![NetBar Themes & Stats Popup Preview](assets/preview.png)
