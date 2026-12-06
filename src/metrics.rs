@@ -170,6 +170,16 @@ impl MetricsSampler {
         self.daily.save();
     }
 
+    pub fn last_7_days_total_bytes(&self) -> u64 {
+        let (d, u) = self.daily.last_7_days_bytes();
+        d.saturating_add(u)
+    }
+
+    pub fn this_month_total_bytes(&self) -> u64 {
+        let (d, u) = self.daily.this_month_bytes();
+        d.saturating_add(u)
+    }
+
     pub fn sample(&mut self) -> MetricsSnapshot {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_time).as_secs_f64();

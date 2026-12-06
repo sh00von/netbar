@@ -2,6 +2,7 @@
 
 mod config;
 mod metrics;
+mod netinfo;
 mod popup;
 mod render;
 mod theme;
@@ -13,7 +14,7 @@ use config::{
 use metrics::{format_speed, MetricsSampler, MetricsSnapshot};
 use popup::{
     adapter_row_rect, author_footer_rect, paint_popup, popup_scaled_size, rect_contains,
-    taskmgr_btn_rect,
+    taskmgr_btn_rect, PopupExtra,
 };
 use render::{create_tray_icon, paint_widget, scale_px, scaled_size, FontSet};
 use theme::resolve_palette;
@@ -43,7 +44,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetMessageW,
-    GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, MessageBoxW,
+    GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
@@ -57,15 +58,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const TIMER_UPDATE: usize = 1;
+const TIMER_PING: usize = 2;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_UPDATE_RESULT: u32 = WM_APP + 2;
+const WM_PING_RESULT: u32 = WM_APP + 3;
+const WM_PUBLIC_IP_RESULT: u32 = WM_APP + 4;
 const TRAY_ICON_ID: u32 = 1;
 
 // Menu command IDs
 const CMD_TOGGLE_VISIBLE: usize = 1001;
 const CMD_DOCK_TASKBAR: usize = 1002;
 const CMD_TOGGLE_UNITS: usize = 1003;
-const CMD_ALWAYS_ON_TOP: usize = 1004;
 const CMD_LOCK_POSITION: usize = 1005;
 const CMD_CLICK_THROUGH: usize = 1006;
 const CMD_AUTOSTART: usize = 1007;
@@ -115,6 +118,13 @@ struct AppState {
     update_checking: bool,
     startup_ticks: u32,
     available_update: Option<(String, String)>,
+    ping_ms: Option<u32>,
+    ping_in_flight: bool,
+    wifi_ssid: Option<String>,
+    wifi_signal: Option<u32>,
+    public_ip: Option<String>,
+    public_ip_key: Option<(u64, String)>,
+    public_ip_in_flight: bool,
     mouse_down: bool,
     dragging: bool,
     down_cursor_x: i32,
@@ -147,6 +157,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
+        let app_icon =
+            LoadIconW(hinstance, PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
         let main_class = w!("NetBarMicroClass");
         let popup_class = w!("NetBarPopupClass");
 
@@ -154,6 +166,8 @@ fn main() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: app_icon,
+            hIconSm: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: main_class,
             ..Default::default()
@@ -164,6 +178,8 @@ fn main() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(popup_wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: app_icon,
+            hIconSm: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: popup_class,
             ..Default::default()
@@ -267,6 +283,13 @@ fn main() {
             update_checking: false,
             startup_ticks: 0,
             available_update: None,
+            ping_ms: None,
+            ping_in_flight: false,
+            wifi_ssid: None,
+            wifi_signal: None,
+            public_ip: None,
+            public_ip_key: None,
+            public_ip_in_flight: false,
             mouse_down: false,
             dragging: false,
             down_cursor_x: 0,
@@ -407,15 +430,65 @@ unsafe fn undock_from_taskbar(hwnd: HWND) {
     }
 }
 
+unsafe fn start_ping_check(main_hwnd: HWND) {
+    let st = state_mut();
+    if st.ping_in_flight {
+        return;
+    }
+    st.ping_in_flight = true;
+    let target = st.config.ping_target.clone();
+    let hwnd_raw = main_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = Box::new(netinfo::ping_ipv4_ms(&target));
+        let ptr = Box::into_raw(res);
+        let target_hwnd = HWND(hwnd_raw as *mut _);
+        let _ = PostMessageW(target_hwnd, WM_PING_RESULT, WPARAM(0), LPARAM(ptr as isize));
+    });
+}
+
+unsafe fn start_public_ip_check(main_hwnd: HWND) {
+    let st = state_mut();
+    if st.public_ip_in_flight {
+        return;
+    }
+    let (_, ad_ip) = st.sampler.selected_adapter_label();
+    let key = (st.config.adapter_luid, ad_ip);
+    if st.public_ip_key.as_ref() == Some(&key) {
+        return;
+    }
+    st.public_ip_in_flight = true;
+    st.public_ip_key = Some(key);
+    let hwnd_raw = main_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = Box::new(netinfo::fetch_public_ip());
+        let ptr = Box::into_raw(res);
+        let target_hwnd = HWND(hwnd_raw as *mut _);
+        let _ = PostMessageW(
+            target_hwnd,
+            WM_PUBLIC_IP_RESULT,
+            WPARAM(0),
+            LPARAM(ptr as isize),
+        );
+    });
+}
+
 unsafe fn toggle_popup(main_hwnd: HWND) {
     let st = state_mut();
     let popup = st.popup_hwnd;
     if IsWindowVisible(popup).as_bool() {
+        let _ = KillTimer(main_hwnd, TIMER_PING);
         let _ = ShowWindow(popup, SW_HIDE);
         return;
     }
 
     st.sampler.refresh_adapters();
+    if let Some(w) = netinfo::get_wifi_info() {
+        st.wifi_ssid = Some(w.ssid);
+        st.wifi_signal = Some(w.signal_pct);
+    } else {
+        st.wifi_ssid = None;
+        st.wifi_signal = None;
+    }
 
     let mut bar_rect = RECT::default();
     let _ = GetWindowRect(main_hwnd, &mut bar_rect);
@@ -447,6 +520,9 @@ unsafe fn toggle_popup(main_hwnd: HWND) {
     let _ = ShowWindow(popup, SW_SHOW);
     let _ = SetForegroundWindow(popup);
     let _ = InvalidateRect(popup, None, false);
+    start_ping_check(main_hwnd);
+    start_public_ip_check(main_hwnd);
+    let _ = SetTimer(main_hwnd, TIMER_PING, 2000, None);
 }
 
 unsafe fn snap_to_monitor_edges(x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
@@ -796,12 +872,6 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(
         menu,
-        MF_STRING | check(st.config.always_on_top),
-        CMD_ALWAYS_ON_TOP,
-        w!("Always on Top"),
-    );
-    let _ = AppendMenuW(
-        menu,
         MF_STRING | check(st.config.locked),
         CMD_LOCK_POSITION,
         w!("Lock Position"),
@@ -977,6 +1047,15 @@ unsafe extern "system" fn popup_wnd_proc(
                 let (pw, ph) = popup_scaled_size(st.dpi);
                 let pal = resolve_palette(st.config.theme, st.light_theme, &st.config.colors);
                 let (ad_name, ad_ip) = st.sampler.selected_adapter_label();
+                let extra = PopupExtra {
+                    week_bytes: st.sampler.last_7_days_total_bytes(),
+                    month_bytes: st.sampler.this_month_total_bytes(),
+                    monthly_cap_gb: st.config.monthly_cap_gb,
+                    ping_ms: st.ping_ms,
+                    wifi_ssid: st.wifi_ssid.clone(),
+                    wifi_signal: st.wifi_signal,
+                    public_ip: st.public_ip.clone(),
+                };
                 paint_popup(
                     hdc,
                     pw,
@@ -987,6 +1066,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     &st.sampler.history,
                     &ad_name,
                     &ad_ip,
+                    &extra,
                     &pal,
                     st.config.use_bits,
                 );
@@ -1109,8 +1189,41 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_PING_RESULT => {
+            if lparam.0 != 0 {
+                let res = Box::from_raw(lparam.0 as *mut Option<u32>);
+                let st = state_mut();
+                st.ping_in_flight = false;
+                st.ping_ms = *res;
+                if IsWindowVisible(st.popup_hwnd).as_bool() {
+                    let _ = InvalidateRect(st.popup_hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_PUBLIC_IP_RESULT => {
+            if lparam.0 != 0 {
+                let res = Box::from_raw(lparam.0 as *mut Option<String>);
+                let st = state_mut();
+                st.public_ip_in_flight = false;
+                st.public_ip = *res;
+                if IsWindowVisible(st.popup_hwnd).as_bool() {
+                    let _ = InvalidateRect(st.popup_hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+
         WM_TIMER => {
-            if wparam.0 == TIMER_UPDATE {
+            if wparam.0 == TIMER_PING {
+                let st = state_mut();
+                if IsWindowVisible(st.popup_hwnd).as_bool() {
+                    start_ping_check(hwnd);
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_PING);
+                }
+            } else if wparam.0 == TIMER_UPDATE {
                 let st = state_mut();
                 st.metrics = st.sampler.sample();
                 sync_taskbar_dock(hwnd);
@@ -1270,13 +1383,6 @@ unsafe extern "system" fn wnd_proc(
                     st.config.save();
                     let _ = InvalidateRect(hwnd, None, false);
                     update_tray_tooltip(hwnd, &st.metrics, use_bits);
-                }
-                CMD_ALWAYS_ON_TOP => {
-                    let st = state_mut();
-                    st.config.always_on_top = !st.config.always_on_top;
-                    let on_top = st.config.always_on_top;
-                    st.config.save();
-                    set_always_on_top(hwnd, on_top);
                 }
                 CMD_LOCK_POSITION => {
                     let st = state_mut();

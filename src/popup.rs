@@ -11,7 +11,18 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 pub const POPUP_BASE_W: i32 = 260;
-pub const POPUP_BASE_H: i32 = 244;
+pub const POPUP_BASE_H: i32 = 282;
+
+#[derive(Debug, Clone, Default)]
+pub struct PopupExtra {
+    pub week_bytes: u64,
+    pub month_bytes: u64,
+    pub monthly_cap_gb: u32,
+    pub ping_ms: Option<u32>,
+    pub wifi_ssid: Option<String>,
+    pub wifi_signal: Option<u32>,
+    pub public_ip: Option<String>,
+}
 
 pub fn popup_scaled_size(dpi: u32) -> (i32, i32) {
     (scale_px(POPUP_BASE_W, dpi), scale_px(POPUP_BASE_H, dpi))
@@ -21,9 +32,9 @@ pub fn adapter_row_rect(dpi: u32) -> RECT {
     let s = |v: i32| scale_px(v, dpi);
     RECT {
         left: s(12),
-        top: s(166),
+        top: s(180),
         right: s(POPUP_BASE_W - 12),
-        bottom: s(190),
+        bottom: s(202),
     }
 }
 
@@ -31,9 +42,9 @@ pub fn taskmgr_btn_rect(dpi: u32) -> RECT {
     let s = |v: i32| scale_px(v, dpi);
     RECT {
         left: s(12),
-        top: s(196),
+        top: s(234),
         right: s(POPUP_BASE_W - 12),
-        bottom: s(216),
+        bottom: s(254),
     }
 }
 
@@ -41,9 +52,9 @@ pub fn author_footer_rect(dpi: u32) -> RECT {
     let s = |v: i32| scale_px(v, dpi);
     RECT {
         left: s(12),
-        top: s(221),
+        top: s(259),
         right: s(POPUP_BASE_W - 12),
-        bottom: s(238),
+        bottom: s(276),
     }
 }
 
@@ -62,6 +73,7 @@ pub fn paint_popup(
     history: &SpeedHistory,
     adapter_name: &str,
     adapter_ip: &str,
+    extra: &PopupExtra,
     pal: &Palette,
     use_bits: bool,
 ) {
@@ -233,11 +245,41 @@ pub fn paint_popup(
             DT_RIGHT,
         );
 
-        // 4. Exact CPU & RAM summary row
+        // 4. 7-Day & Monthly usage summary row
+        SelectObject(mem_dc, fonts.stat_label);
+        SetTextColor(mem_dc, pal.muted);
+        let week_str = format!("7D {}", format_bytes(extra.week_bytes));
+        draw_text(mem_dc, &week_str, pad, s(140), pad + s(96), s(156), DT_LEFT);
+
+        let cap_bytes = (extra.monthly_cap_gb as u64).saturating_mul(1024 * 1024 * 1024);
+        let cap_exceeded = extra.monthly_cap_gb > 0 && extra.month_bytes >= cap_bytes;
+        if cap_exceeded {
+            SetTextColor(mem_dc, pal.up);
+        }
+        let month_str = if extra.monthly_cap_gb > 0 {
+            format!(
+                "Month {} / {} GB",
+                format_bytes(extra.month_bytes),
+                extra.monthly_cap_gb
+            )
+        } else {
+            format!("Month {}", format_bytes(extra.month_bytes))
+        };
+        draw_text(
+            mem_dc,
+            &month_str,
+            pad + s(96),
+            s(140),
+            inner_r,
+            s(156),
+            DT_RIGHT,
+        );
+
+        // 5. Exact CPU & RAM summary row
         SelectObject(mem_dc, fonts.stat_pct);
         SetTextColor(mem_dc, pal.text);
         let sys_left = format!("CPU {:.0}%", metrics.cpu_pct.round());
-        draw_text(mem_dc, &sys_left, pad, s(142), pad + s(64), s(160), DT_LEFT);
+        draw_text(mem_dc, &sys_left, pad, s(158), pad + s(64), s(176), DT_LEFT);
 
         SetTextColor(mem_dc, pal.muted);
         let sys_right = format!(
@@ -250,13 +292,13 @@ pub fn paint_popup(
             mem_dc,
             &sys_right,
             pad + s(64),
-            s(142),
+            s(158),
             inner_r,
-            s(160),
+            s(176),
             DT_RIGHT,
         );
 
-        // 5. Clickable Adapter Switcher row
+        // 6. Clickable Adapter Switcher row
         let ad_rect = adapter_row_rect(dpi);
         FillRect(mem_dc, &ad_rect, surf_brush);
         SelectObject(mem_dc, fonts.stat_pct);
@@ -283,7 +325,50 @@ pub fn paint_popup(
             DT_RIGHT,
         );
 
-        // 6. Task Manager button
+        // 7. Wi-Fi / Ping / Public IP row
+        let net_rect = RECT {
+            left: pad,
+            top: s(206),
+            right: inner_r,
+            bottom: s(228),
+        };
+        FillRect(mem_dc, &net_rect, surf_brush);
+        SelectObject(mem_dc, fonts.stat_label);
+        let ping_str = match extra.ping_ms {
+            Some(ms) => format!("{} ms", ms),
+            None => "— ms".to_string(),
+        };
+        let left_net = match (&extra.wifi_ssid, extra.wifi_signal) {
+            (Some(ssid), Some(sig)) => format!("{} ({}%) · {}", ssid, sig, ping_str),
+            (Some(ssid), None) => format!("{} · {}", ssid, ping_str),
+            (None, _) => format!("Ping {}", ping_str),
+        };
+        SetTextColor(mem_dc, pal.text);
+        draw_text(
+            mem_dc,
+            &left_net,
+            net_rect.left + s(6),
+            net_rect.top,
+            net_rect.left + s(142),
+            net_rect.bottom,
+            DT_LEFT,
+        );
+        SetTextColor(mem_dc, pal.muted);
+        let pub_str = match &extra.public_ip {
+            Some(ip) => format!("IP {}", ip),
+            None => "IP —".to_string(),
+        };
+        draw_text(
+            mem_dc,
+            &pub_str,
+            net_rect.left + s(142),
+            net_rect.top,
+            net_rect.right - s(6),
+            net_rect.bottom,
+            DT_RIGHT,
+        );
+
+        // 8. Task Manager button
         let btn = taskmgr_btn_rect(dpi);
         let btn_brush = CreateSolidBrush(pal.btn_bg);
         FillRect(mem_dc, &btn, btn_brush);

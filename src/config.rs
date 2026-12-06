@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use windows::core::{w, PCWSTR};
@@ -47,6 +48,8 @@ pub struct AppConfig {
     pub autostart_initialized: bool,
     pub auto_check_updates: bool,
     pub last_update_check: String,
+    pub ping_target: String,
+    pub monthly_cap_gb: u32,
     pub colors: ColorOverrides,
 }
 
@@ -69,6 +72,8 @@ impl Default for AppConfig {
             autostart_initialized: false,
             auto_check_updates: true,
             last_update_check: String::new(),
+            ping_target: "1.1.1.1".to_string(),
+            monthly_cap_gb: 0,
             colors: ColorOverrides::default(),
         }
     }
@@ -152,6 +157,16 @@ impl AppConfig {
                     "last_update_check" => {
                         cfg.last_update_check = val.to_string();
                     }
+                    "ping_target" => {
+                        if !val.is_empty() {
+                            cfg.ping_target = val.to_string();
+                        }
+                    }
+                    "monthly_cap_gb" => {
+                        if let Ok(v) = val.parse::<u32>() {
+                            cfg.monthly_cap_gb = v;
+                        }
+                    }
                     "color_bg" => cfg.colors.bg = non_empty,
                     "color_down" => cfg.colors.down = non_empty,
                     "color_up" => cfg.colors.up = non_empty,
@@ -194,6 +209,8 @@ impl AppConfig {
         ));
         out.push_str(&format!("auto_check_updates={}\n", self.auto_check_updates));
         out.push_str(&format!("last_update_check={}\n", self.last_update_check));
+        out.push_str(&format!("ping_target={}\n", self.ping_target));
+        out.push_str(&format!("monthly_cap_gb={}\n", self.monthly_cap_gb));
         out.push_str(
             "\n# Optional custom hex color overrides (#RRGGBB). Leave blank for theme defaults.\n",
         );
@@ -244,6 +261,7 @@ pub struct DailyUsage {
     pub date: String,
     pub down_bytes: u64,
     pub up_bytes: u64,
+    pub history: BTreeMap<String, (u64, u64)>,
 }
 
 pub fn today_date_string() -> String {
@@ -251,6 +269,20 @@ pub fn today_date_string() -> String {
         let st = GetLocalTime();
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
     }
+}
+
+fn days_since_epoch(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    // Howard Hinnant civil-from-days inverse
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
 }
 
 impl DailyUsage {
@@ -261,6 +293,7 @@ impl DailyUsage {
                 date: today,
                 down_bytes: 0,
                 up_bytes: 0,
+                history: BTreeMap::new(),
             };
         };
         let Ok(content) = fs::read_to_string(path) else {
@@ -268,51 +301,104 @@ impl DailyUsage {
                 date: today,
                 down_bytes: 0,
                 up_bytes: 0,
+                history: BTreeMap::new(),
             };
         };
         Self::parse_for_date(&content, &today)
     }
 
     pub fn parse_for_date(content: &str, today: &str) -> Self {
-        let mut date = String::new();
-        let mut down_bytes = 0u64;
-        let mut up_bytes = 0u64;
+        let mut legacy_date = String::new();
+        let mut legacy_down = 0u64;
+        let mut legacy_up = 0u64;
+        let mut history: BTreeMap<String, (u64, u64)> = BTreeMap::new();
 
         for line in content.lines() {
-            if let Some((k, v)) = line.trim().split_once('=') {
-                match k.trim() {
-                    "date" => date = v.trim().to_string(),
-                    "down_bytes" => down_bytes = v.trim().parse().unwrap_or(0),
-                    "up_bytes" => up_bytes = v.trim().parse().unwrap_or(0),
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "date" => legacy_date = v.to_string(),
+                    "down_bytes" => legacy_down = v.parse().unwrap_or(0),
+                    "up_bytes" => legacy_up = v.parse().unwrap_or(0),
+                    _ if k.len() == 10 && k.as_bytes()[4] == b'-' && k.as_bytes()[7] == b'-' => {
+                        if let Some((d, u)) = v.split_once(',') {
+                            let down = d.trim().parse().unwrap_or(0);
+                            let up = u.trim().parse().unwrap_or(0);
+                            history.insert(k.to_string(), (down, up));
+                        }
+                    }
                     _ => {}
                 }
             }
         }
 
-        if date == today {
-            Self {
-                date,
-                down_bytes,
-                up_bytes,
-            }
-        } else {
-            Self {
-                date: today.to_string(),
-                down_bytes: 0,
-                up_bytes: 0,
-            }
+        if !legacy_date.is_empty() && !history.contains_key(&legacy_date) {
+            history.insert(legacy_date, (legacy_down, legacy_up));
+        }
+
+        let (down_bytes, up_bytes) = history.get(today).copied().unwrap_or((0, 0));
+        history.insert(today.to_string(), (down_bytes, up_bytes));
+
+        Self {
+            date: today.to_string(),
+            down_bytes,
+            up_bytes,
+            history,
         }
     }
 
     pub fn add_bytes(&mut self, down: u64, up: u64) {
         let today = today_date_string();
         if self.date != today {
-            self.date = today;
-            self.down_bytes = 0;
-            self.up_bytes = 0;
+            self.date = today.clone();
+            let (d, u) = self.history.get(&today).copied().unwrap_or((0, 0));
+            self.down_bytes = d;
+            self.up_bytes = u;
         }
         self.down_bytes = self.down_bytes.saturating_add(down);
         self.up_bytes = self.up_bytes.saturating_add(up);
+        self.history
+            .insert(self.date.clone(), (self.down_bytes, self.up_bytes));
+    }
+
+    pub fn last_7_days_bytes(&self) -> (u64, u64) {
+        let Some(today_days) = days_since_epoch(&self.date) else {
+            return (self.down_bytes, self.up_bytes);
+        };
+        let mut total_down = 0u64;
+        let mut total_up = 0u64;
+        for (d_str, &(down, up)) in &self.history {
+            if let Some(d_days) = days_since_epoch(d_str) {
+                let diff = today_days - d_days;
+                if (0..7).contains(&diff) {
+                    total_down = total_down.saturating_add(down);
+                    total_up = total_up.saturating_add(up);
+                }
+            }
+        }
+        (total_down, total_up)
+    }
+
+    pub fn this_month_bytes(&self) -> (u64, u64) {
+        let month_prefix = if self.date.len() >= 7 {
+            &self.date[..7]
+        } else {
+            return (self.down_bytes, self.up_bytes);
+        };
+        let mut total_down = 0u64;
+        let mut total_up = 0u64;
+        for (d_str, &(down, up)) in &self.history {
+            if d_str.starts_with(month_prefix) {
+                total_down = total_down.saturating_add(down);
+                total_up = total_up.saturating_add(up);
+            }
+        }
+        (total_down, total_up)
     }
 
     pub fn save(&self) {
@@ -322,11 +408,13 @@ impl DailyUsage {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let content = format!(
-            "date={}\ndown_bytes={}\nup_bytes={}\n",
-            self.date, self.down_bytes, self.up_bytes
-        );
-        let _ = fs::write(path, content);
+        let mut out = String::new();
+        // Keep last 90 days sorted chronologically
+        let skip = self.history.len().saturating_sub(90);
+        for (date, &(down, up)) in self.history.iter().skip(skip) {
+            out.push_str(&format!("{}={},{}\n", date, down, up));
+        }
+        let _ = fs::write(path, out);
     }
 }
 
@@ -440,5 +528,10 @@ mod tests {
         assert_eq!(rolled.down_bytes, 0);
         assert_eq!(rolled.up_bytes, 0);
         assert_eq!(rolled.date, "2026-12-04");
+
+        let multi = "2026-11-30=100,50\n2026-12-01=200,100\n2026-12-06=300,150\n";
+        let usage = DailyUsage::parse_for_date(multi, "2026-12-06");
+        assert_eq!(usage.this_month_bytes(), (500, 250));
+        assert_eq!(usage.last_7_days_bytes(), (600, 300));
     }
 }
