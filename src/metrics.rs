@@ -71,8 +71,7 @@ impl SpeedHistory {
 
 pub struct MetricsSampler {
     last_time: Instant,
-    last_in_octets: u64,
-    last_out_octets: u64,
+    prev_adapters: HashMap<u64, (u64, u64)>,
     last_idle: u64,
     last_kernel: u64,
     last_user: u64,
@@ -87,14 +86,13 @@ pub struct MetricsSampler {
 
 impl MetricsSampler {
     pub fn new(selected_luid: u64) -> Self {
-        let (in_octets, out_octets) = read_network_octets(selected_luid);
+        let prev_adapters = read_network_octets_map(selected_luid);
         let (idle, kernel, user) = read_cpu_times();
         let daily = DailyUsage::load_today();
         let adapters = list_active_adapters();
         Self {
             last_time: Instant::now(),
-            last_in_octets: in_octets,
-            last_out_octets: out_octets,
+            prev_adapters,
             last_idle: idle,
             last_kernel: kernel,
             last_user: user,
@@ -111,9 +109,7 @@ impl MetricsSampler {
     pub fn set_adapter_luid(&mut self, luid: u64) {
         if self.selected_luid != luid {
             self.selected_luid = luid;
-            let (in_octets, out_octets) = read_network_octets(luid);
-            self.last_in_octets = in_octets;
-            self.last_out_octets = out_octets;
+            self.prev_adapters = read_network_octets_map(luid);
             self.last_time = Instant::now();
             self.history = SpeedHistory::new();
         }
@@ -124,21 +120,20 @@ impl MetricsSampler {
     }
 
     pub fn selected_adapter_label(&self) -> (String, String) {
-        if self.selected_luid == 0 {
-            let ip = self
-                .adapters
-                .iter()
-                .find_map(|a| a.ipv4.clone())
-                .unwrap_or_else(|| "No IPv4".into());
-            ("Auto (All Active)".into(), ip)
-        } else if let Some(a) = self.adapters.iter().find(|a| a.luid == self.selected_luid) {
-            (
-                a.name.clone(),
-                a.ipv4.clone().unwrap_or_else(|| "No IPv4".into()),
-            )
-        } else {
-            ("Auto (All Active)".into(), "No IPv4".into())
+        if self.selected_luid != 0 {
+            if let Some(a) = self.adapters.iter().find(|a| a.luid == self.selected_luid) {
+                return (
+                    a.name.clone(),
+                    a.ipv4.clone().unwrap_or_else(|| "No IPv4".into()),
+                );
+            }
         }
+        let ip = self
+            .adapters
+            .iter()
+            .find_map(|a| a.ipv4.clone())
+            .unwrap_or_else(|| "No IPv4".into());
+        ("Auto (All Active)".into(), ip)
     }
 
     pub fn cycle_adapter(&mut self) -> u64 {
@@ -183,7 +178,7 @@ impl MetricsSampler {
     pub fn sample(&mut self) -> MetricsSnapshot {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_time).as_secs_f64();
-        let (in_octets, out_octets) = read_network_octets(self.selected_luid);
+        let cur_adapters = read_network_octets_map(self.selected_luid);
         let (idle, kernel, user) = read_cpu_times();
         let (ram_pct, ram_used_gb, ram_total_gb) = read_memory();
 
@@ -192,17 +187,9 @@ impl MetricsSampler {
         let mut cpu_pct = 0.0;
 
         if elapsed > 0.05 {
-            let mut delta_in = 0u64;
-            let mut delta_out = 0u64;
-
-            if in_octets >= self.last_in_octets {
-                delta_in = in_octets - self.last_in_octets;
-                down_bps = delta_in as f64 / elapsed;
-            }
-            if out_octets >= self.last_out_octets {
-                delta_out = out_octets - self.last_out_octets;
-                up_bps = delta_out as f64 / elapsed;
-            }
+            let (delta_in, delta_out) = compute_adapter_deltas(&self.prev_adapters, &cur_adapters);
+            down_bps = delta_in as f64 / elapsed;
+            up_bps = delta_out as f64 / elapsed;
 
             self.session_down = self.session_down.saturating_add(delta_in);
             self.session_up = self.session_up.saturating_add(delta_out);
@@ -219,8 +206,7 @@ impl MetricsSampler {
         }
 
         self.last_time = now;
-        self.last_in_octets = in_octets;
-        self.last_out_octets = out_octets;
+        self.prev_adapters = cur_adapters;
         self.last_idle = idle;
         self.last_kernel = kernel;
         self.last_user = user;
@@ -248,11 +234,31 @@ impl MetricsSampler {
     }
 }
 
-fn read_network_octets(selected_luid: u64) -> (u64, u64) {
+fn compute_adapter_deltas(
+    prev: &HashMap<u64, (u64, u64)>,
+    current: &HashMap<u64, (u64, u64)>,
+) -> (u64, u64) {
+    let mut delta_in = 0u64;
+    let mut delta_out = 0u64;
+    for (luid, &(cur_in, cur_out)) in current {
+        if let Some(&(prev_in, prev_out)) = prev.get(luid) {
+            if cur_in >= prev_in {
+                delta_in = delta_in.saturating_add(cur_in - prev_in);
+            }
+            if cur_out >= prev_out {
+                delta_out = delta_out.saturating_add(cur_out - prev_out);
+            }
+        }
+        // Newly connected adapters are baselined without adding historical octets.
+    }
+    (delta_in, delta_out)
+}
+
+fn read_network_octets_map(selected_luid: u64) -> HashMap<u64, (u64, u64)> {
     unsafe {
         let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         if GetIfTable2(&mut table_ptr).is_err() || table_ptr.is_null() {
-            return (0, 0);
+            return HashMap::new();
         }
 
         let table = &*table_ptr;
@@ -267,20 +273,17 @@ fn read_network_octets(selected_luid: u64) -> (u64, u64) {
                     break;
                 }
             }
-            FreeMibTable(table_ptr as *const _);
             if let Some(pair) = found {
-                return pair;
+                FreeMibTable(table_ptr as *const _);
+                let mut map = HashMap::with_capacity(1);
+                map.insert(selected_luid, pair);
+                return map;
             }
             // Fall through to auto if adapter disappeared
-            return read_network_octets(0);
         }
 
-        let mut hw_in: u64 = 0;
-        let mut hw_out: u64 = 0;
-        let mut hw_found = false;
-
-        let mut fallback_in: u64 = 0;
-        let mut fallback_out: u64 = 0;
+        let mut hw_map: HashMap<u64, (u64, u64)> = HashMap::new();
+        let mut fallback_map: HashMap<u64, (u64, u64)> = HashMap::new();
 
         for row in rows {
             if row.OperStatus != IfOperStatusUp {
@@ -296,22 +299,20 @@ fn read_network_octets(selected_luid: u64) -> (u64, u64) {
                 continue;
             }
 
+            let luid = row.InterfaceLuid.Value;
             if is_hardware {
-                hw_found = true;
-                hw_in = hw_in.saturating_add(row.InOctets);
-                hw_out = hw_out.saturating_add(row.OutOctets);
+                hw_map.insert(luid, (row.InOctets, row.OutOctets));
             } else {
-                fallback_in = fallback_in.saturating_add(row.InOctets);
-                fallback_out = fallback_out.saturating_add(row.OutOctets);
+                fallback_map.insert(luid, (row.InOctets, row.OutOctets));
             }
         }
 
         FreeMibTable(table_ptr as *const _);
 
-        if hw_found {
-            (hw_in, hw_out)
+        if !hw_map.is_empty() {
+            hw_map
         } else {
-            (fallback_in, fallback_out)
+            fallback_map
         }
     }
 }
@@ -615,5 +616,23 @@ mod tests {
         assert_eq!(h.down.len(), HISTORY_LEN);
         assert_eq!(h.up.len(), HISTORY_LEN);
         assert_eq!(h.peak_bps(), 7900.0);
+    }
+
+    #[test]
+    fn adapter_deltas_ignore_newly_connected_or_fallback_counters() {
+        let mut prev = HashMap::new();
+        prev.insert(1, (10_000, 2_000));
+
+        let mut cur = HashMap::new();
+        cur.insert(1, (11_500, 2_500));
+        // Adapter 2 just appeared with 5 GB of historical OS octets
+        cur.insert(2, (5_000_000_000, 1_000_000_000));
+
+        assert_eq!(compute_adapter_deltas(&prev, &cur), (1_500, 500));
+
+        // Selected adapter 1 vanished and fell back to adapter 2
+        let mut cur_fallback = HashMap::new();
+        cur_fallback.insert(2, (5_000_000_000, 1_000_000_000));
+        assert_eq!(compute_adapter_deltas(&prev, &cur_fallback), (0, 0));
     }
 }

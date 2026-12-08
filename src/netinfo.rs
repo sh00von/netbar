@@ -13,7 +13,7 @@ use windows::Win32::NetworkManagement::WiFi::{
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -121,7 +121,7 @@ pub fn fetch_public_ip() -> Option<String> {
     unsafe {
         let session = WinHttpOpen(
             w!("NetBar/1.0"),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,

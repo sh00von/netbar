@@ -17,6 +17,7 @@ use popup::{
     taskmgr_btn_rect, PopupExtra,
 };
 use render::{create_tray_icon, paint_widget_layered, scale_px, scaled_size, FontSet};
+use std::time::Instant;
 use theme::resolve_palette;
 use updater::{check_latest_release, UpdateCheckOutcome, RELEASES_PAGE_URL};
 
@@ -49,16 +50,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    GWL_EXSTYLE, GW_HWNDPREV, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDYES,
+    GWL_EXSTYLE, GW_HWNDPREV, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDYES, MA_NOACTIVATE,
     MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE, WINDOWPOS, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT,
+    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_UPDATE: usize = 1;
@@ -104,6 +105,11 @@ struct UpdateResultPayload {
     outcome: UpdateCheckOutcome,
 }
 
+struct PublicIpPayload {
+    key: (u64, String),
+    ip: Option<String>,
+}
+
 struct AppState {
     main_hwnd: HWND,
     popup_hwnd: HWND,
@@ -120,7 +126,7 @@ struct AppState {
     user_hidden: bool,
     menu_open: bool,
     update_checking: bool,
-    startup_ticks: u32,
+    launch_time: Instant,
     available_update: Option<(String, String)>,
     ping_ms: Option<u32>,
     ping_in_flight: bool,
@@ -131,6 +137,7 @@ struct AppState {
     public_ip_in_flight: bool,
     mouse_down: bool,
     dragging: bool,
+    popup_was_visible_on_down: bool,
     down_cursor_x: i32,
     down_cursor_y: i32,
     drag_offset_x: i32,
@@ -237,6 +244,19 @@ fn main() {
         )
         .expect("Failed to create NetBar popup window");
 
+        // Move window onto target monitor first so GetDpiForWindow reads the target monitor's DPI
+        let (approx_x, approx_y) =
+            resolve_initial_position(&config, render::BASE_WIDTH, render::BASE_HEIGHT);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            approx_x,
+            approx_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+
         let dpi = GetDpiForWindow(hwnd).max(96);
         let (width, height) = scaled_size(dpi);
         let (start_x, start_y) = resolve_initial_position(&config, width, height);
@@ -284,7 +304,7 @@ fn main() {
             user_hidden: false,
             menu_open: false,
             update_checking: false,
-            startup_ticks: 0,
+            launch_time: Instant::now(),
             available_update: None,
             ping_ms: None,
             ping_in_flight: false,
@@ -295,6 +315,7 @@ fn main() {
             public_ip_in_flight: false,
             mouse_down: false,
             dragging: false,
+            popup_was_visible_on_down: false,
             down_cursor_x: 0,
             down_cursor_y: 0,
             drag_offset_x: 0,
@@ -549,7 +570,9 @@ unsafe fn start_ping_check(main_hwnd: HWND) {
         let res = Box::new(netinfo::ping_ipv4_ms(&target));
         let ptr = Box::into_raw(res);
         let target_hwnd = HWND(hwnd_raw as *mut _);
-        let _ = PostMessageW(target_hwnd, WM_PING_RESULT, WPARAM(0), LPARAM(ptr as isize));
+        if PostMessageW(target_hwnd, WM_PING_RESULT, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+            drop(Box::from_raw(ptr));
+        }
     });
 }
 
@@ -564,18 +587,22 @@ unsafe fn start_public_ip_check(main_hwnd: HWND) {
         return;
     }
     st.public_ip_in_flight = true;
-    st.public_ip_key = Some(key);
     let hwnd_raw = main_hwnd.0 as isize;
     std::thread::spawn(move || {
-        let res = Box::new(netinfo::fetch_public_ip());
-        let ptr = Box::into_raw(res);
+        let ip = netinfo::fetch_public_ip();
+        let payload = Box::new(PublicIpPayload { key, ip });
+        let ptr = Box::into_raw(payload);
         let target_hwnd = HWND(hwnd_raw as *mut _);
-        let _ = PostMessageW(
+        if PostMessageW(
             target_hwnd,
             WM_PUBLIC_IP_RESULT,
             WPARAM(0),
             LPARAM(ptr as isize),
-        );
+        )
+        .is_err()
+        {
+            drop(Box::from_raw(ptr));
+        }
     });
 }
 
@@ -773,9 +800,11 @@ unsafe fn start_update_check(hwnd: HWND, manual: bool) {
     std::thread::spawn(move || {
         let outcome = check_latest_release();
         let payload = Box::new(UpdateResultPayload { manual, outcome });
-        let ptr = Box::into_raw(payload) as isize;
+        let ptr = Box::into_raw(payload);
         let target = HWND(hwnd_raw as *mut _);
-        let _ = PostMessageW(target, WM_UPDATE_RESULT, WPARAM(0), LPARAM(ptr));
+        if PostMessageW(target, WM_UPDATE_RESULT, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+            drop(Box::from_raw(ptr));
+        }
     });
 }
 
@@ -1153,6 +1182,19 @@ unsafe extern "system" fn popup_wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
 
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+
+        WM_QUERYENDSESSION => LRESULT(1),
+
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                if let Some(st) = state_ref() {
+                    st.sampler.save_usage();
+                }
+            }
+            LRESULT(0)
+        }
+
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -1260,6 +1302,19 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
 
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+
+        WM_QUERYENDSESSION => LRESULT(1),
+
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                if let Some(st) = state_ref() {
+                    st.sampler.save_usage();
+                }
+            }
+            LRESULT(0)
+        }
+
         WM_WINDOWPOSCHANGING => {
             if let Some(st) = state_ref() {
                 if st.config.always_on_top && !st.user_hidden && !st.menu_open && lparam.0 != 0 {
@@ -1327,12 +1382,21 @@ unsafe extern "system" fn wnd_proc(
 
         WM_PUBLIC_IP_RESULT => {
             if lparam.0 != 0 {
-                let res = Box::from_raw(lparam.0 as *mut Option<String>);
+                let res = Box::from_raw(lparam.0 as *mut PublicIpPayload);
                 let st = state_mut();
                 st.public_ip_in_flight = false;
-                st.public_ip = *res;
-                if IsWindowVisible(st.popup_hwnd).as_bool() {
-                    let _ = InvalidateRect(st.popup_hwnd, None, false);
+                let (_, cur_ad_ip) = st.sampler.selected_adapter_label();
+                let cur_key = (st.config.adapter_luid, cur_ad_ip);
+                if res.key == cur_key {
+                    st.public_ip = res.ip;
+                    st.public_ip_key = if st.public_ip.is_some() {
+                        Some(res.key)
+                    } else {
+                        None
+                    };
+                    if IsWindowVisible(st.popup_hwnd).as_bool() {
+                        let _ = InvalidateRect(st.popup_hwnd, None, false);
+                    }
                 }
             }
             LRESULT(0)
@@ -1361,9 +1425,8 @@ unsafe extern "system" fn wnd_proc(
                 update_tray_tooltip(hwnd, &st.metrics, st.config.use_bits);
 
                 // Daily silent update check (starts 10s after launch, then once per day)
-                st.startup_ticks = st.startup_ticks.saturating_add(1);
                 if st.config.auto_check_updates
-                    && st.startup_ticks >= 10
+                    && st.launch_time.elapsed().as_secs() >= 10
                     && !st.update_checking
                     && st.config.last_update_check != today_date_string()
                 {
@@ -1380,6 +1443,7 @@ unsafe extern "system" fn wnd_proc(
             if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
                 st.mouse_down = true;
                 st.dragging = false;
+                st.popup_was_visible_on_down = IsWindowVisible(st.popup_hwnd).as_bool();
                 st.down_cursor_x = cursor.x;
                 st.down_cursor_y = cursor.y;
                 st.drag_offset_x = cursor.x - rect.left;
@@ -1435,6 +1499,9 @@ unsafe extern "system" fn wnd_proc(
                         st.config.y = Some(rect.top);
                         st.config.save();
                     }
+                } else if st.popup_was_visible_on_down {
+                    let _ = KillTimer(hwnd, TIMER_PING);
+                    let _ = ShowWindow(st.popup_hwnd, SW_HIDE);
                 } else {
                     toggle_popup(hwnd);
                 }
@@ -1468,7 +1535,11 @@ unsafe extern "system" fn wnd_proc(
                         st.user_hidden = false;
                         let _ = ShowWindow(hwnd, SW_SHOWNA);
                         update_main_visual(hwnd);
-                        set_always_on_top(hwnd, st.config.always_on_top);
+                        if st.config.dock_in_taskbar {
+                            sync_taskbar_dock(hwnd);
+                        } else {
+                            set_always_on_top(hwnd, st.config.always_on_top);
+                        }
                     }
                 }
                 _ => {}
@@ -1584,6 +1655,7 @@ unsafe extern "system" fn wnd_proc(
                         SWP_NOACTIVATE,
                     );
                     let _ = ShowWindow(hwnd, SW_SHOWNA);
+                    update_main_visual(hwnd);
                 }
                 CMD_EXIT => {
                     let _ = DestroyWindow(hwnd);
@@ -1619,6 +1691,7 @@ unsafe extern "system" fn wnd_proc(
 
         WM_DESTROY => {
             let _ = KillTimer(hwnd, TIMER_UPDATE);
+            let _ = KillTimer(hwnd, TIMER_PING);
             remove_tray_icon(hwnd);
             PostQuitMessage(0);
             LRESULT(0)
