@@ -34,6 +34,7 @@ pub struct AppConfig {
     pub click_through: bool,
     pub always_on_top: bool,
     pub dock_in_taskbar: bool,
+    pub companion_mode: bool,
     pub use_bits: bool,
     /// 0 = Auto (Windows), 1 = Pitch Carbon (Dark), 2 = Midnight Nord, 3 = Pure Light
     pub theme: u8,
@@ -63,6 +64,7 @@ impl Default for AppConfig {
             click_through: false,
             always_on_top: true,
             dock_in_taskbar: false,
+            companion_mode: true,
             use_bits: false,
             theme: 1,
             refresh_ms: 1000,
@@ -130,6 +132,7 @@ impl AppConfig {
                     "click_through" => cfg.click_through = val == "true" || val == "1",
                     "always_on_top" => cfg.always_on_top = val == "true" || val == "1",
                     "dock_in_taskbar" => cfg.dock_in_taskbar = val == "true" || val == "1",
+                    "companion_mode" => cfg.companion_mode = val == "true" || val == "1",
                     "use_bits" => cfg.use_bits = val == "true" || val == "1",
                     "theme" => {
                         if let Ok(v) = val.parse::<u8>() {
@@ -196,6 +199,7 @@ impl AppConfig {
         out.push_str(&format!("click_through={}\n", self.click_through));
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("dock_in_taskbar={}\n", self.dock_in_taskbar));
+        out.push_str(&format!("companion_mode={}\n", self.companion_mode));
         out.push_str(&format!("use_bits={}\n", self.use_bits));
         out.push_str("# theme: 0=Auto, 1=Pitch Carbon, 2=Midnight Nord, 3=Pure Light\n");
         out.push_str(&format!("theme={}\n", self.theme));
@@ -500,6 +504,7 @@ mod tests {
             y: Some(800),
             theme: 2,
             refresh_ms: 500,
+            companion_mode: false,
             use_bits: true,
             colors: ColorOverrides {
                 bg: Some("#101010".into()),
@@ -513,8 +518,10 @@ mod tests {
         assert_eq!(parsed.y, Some(800));
         assert_eq!(parsed.theme, 2);
         assert_eq!(parsed.refresh_ms, 500);
+        assert!(!parsed.companion_mode);
         assert!(parsed.use_bits);
         assert_eq!(parsed.colors.bg.as_deref(), Some("#101010"));
+        assert!(AppConfig::default().companion_mode);
     }
 
     #[test]

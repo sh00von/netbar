@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod companion;
 mod config;
 mod metrics;
 mod netinfo;
@@ -8,6 +9,7 @@ mod render;
 mod theme;
 mod updater;
 
+use companion::{CatCompanion, CAT_STRIP_BASE_H};
 use config::{
     is_autostart_enabled, is_system_light_theme, set_autostart, today_date_string, AppConfig,
 };
@@ -64,6 +66,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TIMER_UPDATE: usize = 1;
 const TIMER_PING: usize = 2;
+const TIMER_COMPANION: usize = 3;
+const COMPANION_TICK_MS: u32 = 110;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_UPDATE_RESULT: u32 = WM_APP + 2;
 const WM_PING_RESULT: u32 = WM_APP + 3;
@@ -83,6 +87,7 @@ const CMD_RELOAD_CONFIG: usize = 1010;
 const CMD_CHECK_UPDATES: usize = 1012;
 const CMD_AUTO_UPDATES: usize = 1013;
 const CMD_OPEN_UPDATE_URL: usize = 1014;
+const CMD_COMPANION_MODE: usize = 1015;
 const CMD_EXIT: usize = 1011;
 
 const CMD_OPACITY_100: usize = 1101;
@@ -120,6 +125,8 @@ struct AppState {
     dpi: u32,
     width: i32,
     height: i32,
+    bar_height: i32,
+    strip_height: i32,
     tray_icon: HICON,
     taskbar_created_msg: u32,
     light_theme: bool,
@@ -137,7 +144,9 @@ struct AppState {
     public_ip_in_flight: bool,
     mouse_down: bool,
     dragging: bool,
+    down_on_cat: bool,
     popup_was_visible_on_down: bool,
+    companion: CatCompanion,
     down_cursor_x: i32,
     down_cursor_y: i32,
     drag_offset_x: i32,
@@ -258,7 +267,7 @@ fn main() {
         );
 
         let dpi = GetDpiForWindow(hwnd).max(96);
-        let (width, height) = scaled_size(dpi);
+        let (width, bar_height, strip_height, height) = window_dims(dpi, config.companion_mode);
         let (start_x, start_y) = resolve_initial_position(&config, width, height);
 
         let _ = SetWindowPos(
@@ -275,7 +284,7 @@ fn main() {
             SWP_NOACTIVATE,
         );
 
-        apply_corner_style(hwnd, config.rounded_corners);
+        apply_corner_style(hwnd, !config.companion_mode && config.rounded_corners);
         apply_corner_style(popup_hwnd, config.rounded_corners);
 
         let tray_icon = create_tray_icon();
@@ -285,6 +294,7 @@ fn main() {
         let initial_metrics = sampler.sample();
 
         let should_dock = config.dock_in_taskbar;
+        let companion_on = config.companion_mode;
         let use_bits = config.use_bits;
         let refresh_ms = config.refresh_ms;
 
@@ -298,6 +308,8 @@ fn main() {
             dpi,
             width,
             height,
+            bar_height,
+            strip_height,
             tray_icon,
             taskbar_created_msg,
             light_theme: is_system_light_theme(),
@@ -315,7 +327,9 @@ fn main() {
             public_ip_in_flight: false,
             mouse_down: false,
             dragging: false,
+            down_on_cat: false,
             popup_was_visible_on_down: false,
+            companion: CatCompanion::new(),
             down_cursor_x: 0,
             down_cursor_y: 0,
             drag_offset_x: 0,
@@ -330,6 +344,9 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         update_main_visual(hwnd);
         let _ = SetTimer(hwnd, TIMER_UPDATE, refresh_ms, None);
+        if companion_on {
+            let _ = SetTimer(hwnd, TIMER_COMPANION, COMPANION_TICK_MS, None);
+        }
 
         let hook_fg = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -415,6 +432,16 @@ unsafe fn resolve_initial_position(config: &AppConfig, width: i32, height: i32) 
     default_position(width, height)
 }
 
+fn window_dims(dpi: u32, companion_mode: bool) -> (i32, i32, i32, i32) {
+    let (w, bar_h) = scaled_size(dpi);
+    let strip_h = if companion_mode {
+        scale_px(CAT_STRIP_BASE_H, dpi)
+    } else {
+        0
+    };
+    (w, bar_h, strip_h, bar_h + strip_h)
+}
+
 unsafe fn update_main_visual(hwnd: HWND) {
     if let Some(st) = state_ref() {
         if st.user_hidden {
@@ -424,16 +451,95 @@ unsafe fn update_main_visual(hwnd: HWND) {
         paint_widget_layered(
             hwnd,
             st.width,
-            st.height,
+            st.bar_height,
+            st.strip_height,
             st.dpi,
             &st.fonts,
             &st.metrics,
             &pal,
             st.config.use_bits,
             st.config.show_border,
+            st.config.rounded_corners,
             st.config.opacity,
+            if st.config.companion_mode {
+                Some(&st.companion)
+            } else {
+                None
+            },
         );
     }
+}
+
+unsafe fn apply_companion_layout(hwnd: HWND) {
+    let st = state_mut();
+    let old_strip = st.strip_height;
+    let (w, bar_h, new_strip, total_h) = window_dims(st.dpi, st.config.companion_mode);
+    let delta_strip = new_strip - old_strip;
+    st.width = w;
+    st.bar_height = bar_h;
+    st.strip_height = new_strip;
+    st.height = total_h;
+
+    apply_corner_style(hwnd, !st.config.companion_mode && st.config.rounded_corners);
+
+    if st.config.companion_mode && !st.user_hidden {
+        let _ = SetTimer(hwnd, TIMER_COMPANION, COMPANION_TICK_MS, None);
+    } else {
+        let _ = KillTimer(hwnd, TIMER_COMPANION);
+    }
+
+    if st.config.dock_in_taskbar {
+        sync_taskbar_dock(hwnd);
+    } else if delta_strip != 0 {
+        let mut rect = RECT::default();
+        let (x, mut y) = if GetWindowRect(hwnd, &mut rect).is_ok() {
+            (rect.left, rect.top - delta_strip)
+        } else {
+            resolve_initial_position(&st.config, st.width, st.height)
+        };
+        let pt = POINT {
+            x: x + st.width / 2,
+            y: y + st.height / 2,
+        };
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            y = y.clamp(m.top, (m.bottom - st.height).max(m.top));
+        }
+        if st.config.x.is_some() || st.config.y.is_some() {
+            st.config.x = Some(x);
+            st.config.y = Some(y);
+            st.config.save();
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            if st.config.always_on_top {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            x,
+            y,
+            st.width,
+            st.height,
+            SWP_NOACTIVATE | SWP_NOREDRAW,
+        );
+    } else {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            st.width,
+            st.height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
+        );
+    }
+    update_main_visual(hwnd);
 }
 
 unsafe fn ensure_topmost(hwnd: HWND) {
@@ -493,7 +599,7 @@ unsafe fn sync_taskbar_dock(hwnd: HWND) {
     }
     let tray_h = tray_rect.bottom - tray_rect.top;
     let tray_w = tray_rect.right - tray_rect.left;
-    if tray_h < st.height || tray_w <= 4 {
+    if tray_h < st.bar_height || tray_w <= 4 {
         return;
     }
 
@@ -509,7 +615,7 @@ unsafe fn sync_taskbar_dock(hwnd: HWND) {
         (tray_rect.right - st.width - scale_px(180, st.dpi)).max(tray_rect.left + 8)
     };
 
-    let y = tray_rect.top + ((tray_h - st.height) / 2);
+    let y = tray_rect.top + ((tray_h - st.bar_height) / 2) - st.strip_height;
 
     let mut cur_rect = RECT::default();
     let pos_changed = GetWindowRect(hwnd, &mut cur_rect).is_err()
@@ -919,6 +1025,12 @@ unsafe fn show_context_menu(hwnd: HWND) {
     );
     let _ = AppendMenuW(
         menu,
+        MF_STRING | check(st.config.companion_mode),
+        CMD_COMPANION_MODE,
+        w!("Companion Mode"),
+    );
+    let _ = AppendMenuW(
+        menu,
         MF_STRING | check(st.config.use_bits),
         CMD_TOGGLE_UNITS,
         w!("Speed in Mbps (bits/s)"),
@@ -1161,15 +1273,14 @@ unsafe fn reload_config(hwnd: HWND) {
     let st = state_mut();
     st.config = new_cfg;
     st.sampler.set_adapter_luid(st.config.adapter_luid);
-    apply_corner_style(hwnd, st.config.rounded_corners);
     apply_corner_style(st.popup_hwnd, st.config.rounded_corners);
     set_click_through(hwnd, st.config.click_through);
     set_always_on_top(hwnd, st.config.always_on_top);
     let _ = KillTimer(hwnd, TIMER_UPDATE);
     let _ = SetTimer(hwnd, TIMER_UPDATE, st.config.refresh_ms, None);
-    update_main_visual(hwnd);
-    if IsWindowVisible(st.popup_hwnd).as_bool() {
-        let _ = InvalidateRect(st.popup_hwnd, None, false);
+    apply_companion_layout(hwnd);
+    if IsWindowVisible(state_ref().unwrap().popup_hwnd).as_bool() {
+        let _ = InvalidateRect(state_ref().unwrap().popup_hwnd, None, false);
     }
 }
 
@@ -1410,6 +1521,14 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     let _ = KillTimer(hwnd, TIMER_PING);
                 }
+            } else if wparam.0 == TIMER_COMPANION {
+                let st = state_mut();
+                if st.config.companion_mode && !st.user_hidden {
+                    st.companion.tick(&st.metrics);
+                    update_main_visual(hwnd);
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_COMPANION);
+                }
             } else if wparam.0 == TIMER_UPDATE {
                 let st = state_mut();
                 st.metrics = st.sampler.sample();
@@ -1441,13 +1560,17 @@ unsafe extern "system" fn wnd_proc(
             let mut cursor = POINT::default();
             let mut rect = RECT::default();
             if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                let lx = cursor.x - rect.left;
+                let ly = cursor.y - rect.top;
                 st.mouse_down = true;
                 st.dragging = false;
+                st.down_on_cat = st.config.companion_mode
+                    && rect_contains(&st.companion.sprite_rect(st.dpi), lx, ly);
                 st.popup_was_visible_on_down = IsWindowVisible(st.popup_hwnd).as_bool();
                 st.down_cursor_x = cursor.x;
                 st.down_cursor_y = cursor.y;
-                st.drag_offset_x = cursor.x - rect.left;
-                st.drag_offset_y = cursor.y - rect.top;
+                st.drag_offset_x = lx;
+                st.drag_offset_y = ly;
                 SetCapture(hwnd);
             }
             LRESULT(0)
@@ -1499,6 +1622,9 @@ unsafe extern "system" fn wnd_proc(
                         st.config.y = Some(rect.top);
                         st.config.save();
                     }
+                } else if st.down_on_cat {
+                    st.companion.pet();
+                    update_main_visual(hwnd);
                 } else if st.popup_was_visible_on_down {
                     let _ = KillTimer(hwnd, TIMER_PING);
                     let _ = ShowWindow(st.popup_hwnd, SW_HIDE);
@@ -1535,6 +1661,9 @@ unsafe extern "system" fn wnd_proc(
                         st.user_hidden = false;
                         let _ = ShowWindow(hwnd, SW_SHOWNA);
                         update_main_visual(hwnd);
+                        if st.config.companion_mode {
+                            let _ = SetTimer(hwnd, TIMER_COMPANION, COMPANION_TICK_MS, None);
+                        }
                         if st.config.dock_in_taskbar {
                             sync_taskbar_dock(hwnd);
                         } else {
@@ -1554,11 +1683,15 @@ unsafe extern "system" fn wnd_proc(
                     let st = state_mut();
                     st.user_hidden = !st.user_hidden;
                     if st.user_hidden {
+                        let _ = KillTimer(hwnd, TIMER_COMPANION);
                         let _ = ShowWindow(st.popup_hwnd, SW_HIDE);
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     } else {
                         let _ = ShowWindow(hwnd, SW_SHOWNA);
                         update_main_visual(hwnd);
+                        if st.config.companion_mode {
+                            let _ = SetTimer(hwnd, TIMER_COMPANION, COMPANION_TICK_MS, None);
+                        }
                         if st.config.dock_in_taskbar {
                             sync_taskbar_dock(hwnd);
                         } else {
@@ -1577,6 +1710,12 @@ unsafe extern "system" fn wnd_proc(
                         undock_from_taskbar(hwnd);
                     }
                     update_main_visual(hwnd);
+                }
+                CMD_COMPANION_MODE => {
+                    let st = state_mut();
+                    st.config.companion_mode = !st.config.companion_mode;
+                    st.config.save();
+                    apply_companion_layout(hwnd);
                 }
                 CMD_TOGGLE_UNITS => {
                     let st = state_mut();
@@ -1655,6 +1794,9 @@ unsafe extern "system" fn wnd_proc(
                         SWP_NOACTIVATE,
                     );
                     let _ = ShowWindow(hwnd, SW_SHOWNA);
+                    if st.config.companion_mode {
+                        let _ = SetTimer(hwnd, TIMER_COMPANION, COMPANION_TICK_MS, None);
+                    }
                     update_main_visual(hwnd);
                 }
                 CMD_EXIT => {
@@ -1670,9 +1812,11 @@ unsafe extern "system" fn wnd_proc(
             let st = state_mut();
             st.dpi = new_dpi;
             st.fonts.update_dpi(new_dpi);
-            let (w, h) = scaled_size(new_dpi);
+            let (w, bar_h, strip_h, total_h) = window_dims(new_dpi, st.config.companion_mode);
             st.width = w;
-            st.height = h;
+            st.bar_height = bar_h;
+            st.strip_height = strip_h;
+            st.height = total_h;
             let suggested = &*(lparam.0 as *const RECT);
             let _ = SetWindowPos(
                 hwnd,
@@ -1680,10 +1824,10 @@ unsafe extern "system" fn wnd_proc(
                 suggested.left,
                 suggested.top,
                 w,
-                h,
+                total_h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            apply_corner_style(hwnd, st.config.rounded_corners);
+            apply_corner_style(hwnd, !st.config.companion_mode && st.config.rounded_corners);
             apply_corner_style(st.popup_hwnd, st.config.rounded_corners);
             update_main_visual(hwnd);
             LRESULT(0)
@@ -1692,6 +1836,7 @@ unsafe extern "system" fn wnd_proc(
         WM_DESTROY => {
             let _ = KillTimer(hwnd, TIMER_UPDATE);
             let _ = KillTimer(hwnd, TIMER_PING);
+            let _ = KillTimer(hwnd, TIMER_COMPANION);
             remove_tray_icon(hwnd);
             PostQuitMessage(0);
             LRESULT(0)

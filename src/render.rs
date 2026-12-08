@@ -1,15 +1,16 @@
+use crate::companion::{premultiply_bgra, CatCompanion};
 use crate::metrics::{format_speed_compact, MetricsSnapshot};
 use crate::theme::Palette;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, Rectangle,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, GdiFlush, GetDC,
+    Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
+    HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA,
@@ -108,25 +109,164 @@ impl Drop for FontSet {
 pub fn paint_widget_layered(
     hwnd: HWND,
     width: i32,
-    height: i32,
+    bar_height: i32,
+    strip_height: i32,
     dpi: u32,
     fonts: &FontSet,
     metrics: &MetricsSnapshot,
     pal: &Palette,
     use_bits: bool,
     show_border: bool,
+    rounded_corners: bool,
     opacity: u8,
+    companion: Option<&CatCompanion>,
 ) {
     unsafe {
         let screen_dc = GetDC(None);
+
+        if let (Some(cat), true) = (companion, strip_height > 0) {
+            let total_h = strip_height + bar_height;
+
+            let bar_bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -bar_height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bar_bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bar_bmp =
+                CreateDIBSection(screen_dc, &bar_bmi, DIB_RGB_COLORS, &mut bar_bits, None, 0)
+                    .unwrap_or_default();
+
+            let comp_bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -total_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut comp_bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let comp_bmp = CreateDIBSection(
+                screen_dc,
+                &comp_bmi,
+                DIB_RGB_COLORS,
+                &mut comp_bits,
+                None,
+                0,
+            )
+            .unwrap_or_default();
+
+            if !bar_bmp.is_invalid()
+                && !bar_bits.is_null()
+                && !comp_bmp.is_invalid()
+                && !comp_bits.is_null()
+            {
+                let bar_dc = CreateCompatibleDC(screen_dc);
+                let old_bar_bmp = SelectObject(bar_dc, bar_bmp);
+
+                paint_widget_to_dc(
+                    bar_dc,
+                    width,
+                    bar_height,
+                    dpi,
+                    fonts,
+                    metrics,
+                    pal,
+                    use_bits,
+                    show_border,
+                );
+                let _ = GdiFlush();
+
+                let bar_px = std::slice::from_raw_parts(
+                    bar_bits as *const u32,
+                    (width * bar_height) as usize,
+                );
+                let comp_px = std::slice::from_raw_parts_mut(
+                    comp_bits as *mut u32,
+                    (width * total_h) as usize,
+                );
+                comp_px.fill(0);
+
+                let radius = if rounded_corners { scale_px(6, dpi) } else { 0 };
+                for y in 0..bar_height {
+                    let dst_row = ((strip_height + y) * width) as usize;
+                    let src_row = (y * width) as usize;
+                    for x in 0..width {
+                        if radius > 0 && is_outside_rounded_corner(x, y, width, bar_height, radius)
+                        {
+                            continue;
+                        }
+                        let raw = bar_px[src_row + x as usize];
+                        let r = ((raw >> 16) & 0xFF) as u8;
+                        let g = ((raw >> 8) & 0xFF) as u8;
+                        let b = (raw & 0xFF) as u8;
+                        comp_px[dst_row + x as usize] = premultiply_bgra(r, g, b, opacity);
+                    }
+                }
+
+                cat.draw_to_bgra(comp_px, width, strip_height, dpi, opacity);
+
+                let comp_dc = CreateCompatibleDC(screen_dc);
+                let old_comp_bmp = SelectObject(comp_dc, comp_bmp);
+
+                let size = SIZE {
+                    cx: width,
+                    cy: total_h,
+                };
+                let src_pt = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let _ = UpdateLayeredWindow(
+                    hwnd,
+                    screen_dc,
+                    None,
+                    Some(&size),
+                    comp_dc,
+                    Some(&src_pt),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+
+                SelectObject(comp_dc, old_comp_bmp);
+                let _ = DeleteDC(comp_dc);
+                SelectObject(bar_dc, old_bar_bmp);
+                let _ = DeleteDC(bar_dc);
+            }
+
+            if !bar_bmp.is_invalid() {
+                let _ = DeleteObject(bar_bmp);
+            }
+            if !comp_bmp.is_invalid() {
+                let _ = DeleteObject(comp_bmp);
+            }
+            let _ = ReleaseDC(None, screen_dc);
+            return;
+        }
+
         let mem_dc = CreateCompatibleDC(screen_dc);
-        let mem_bmp = CreateCompatibleBitmap(screen_dc, width, height);
+        let mem_bmp = CreateCompatibleBitmap(screen_dc, width, bar_height);
         let old_bmp = SelectObject(mem_dc, mem_bmp);
 
         paint_widget_to_dc(
             mem_dc,
             width,
-            height,
+            bar_height,
             dpi,
             fonts,
             metrics,
@@ -137,7 +277,7 @@ pub fn paint_widget_layered(
 
         let size = SIZE {
             cx: width,
-            cy: height,
+            cy: bar_height,
         };
         let src_pt = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
@@ -163,6 +303,25 @@ pub fn paint_widget_layered(
         let _ = DeleteDC(mem_dc);
         let _ = ReleaseDC(None, screen_dc);
     }
+}
+
+#[inline]
+fn is_outside_rounded_corner(x: i32, y: i32, w: i32, h: i32, r: i32) -> bool {
+    let cx = if x < r {
+        r - x
+    } else if x >= w - r {
+        x - (w - r - 1)
+    } else {
+        return false;
+    };
+    let cy = if y < r {
+        r - y
+    } else if y >= h - r {
+        y - (h - r - 1)
+    } else {
+        return false;
+    };
+    cx * cx + cy * cy > r * r
 }
 
 #[allow(clippy::too_many_arguments)]
