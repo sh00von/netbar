@@ -3,13 +3,13 @@ use crate::theme::Palette;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect,
-    GetDC, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
-    HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, Rectangle,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA,
@@ -179,181 +179,181 @@ unsafe fn paint_widget_to_dc(
 ) {
     let s = |v: i32| scale_px(v, dpi);
 
-        // Flat background
-        let bg_brush = CreateSolidBrush(pal.bg);
-        let full_rect = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        };
-        FillRect(mem_dc, &full_rect, bg_brush);
+    // Flat background
+    let bg_brush = CreateSolidBrush(pal.bg);
+    let full_rect = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    FillRect(mem_dc, &full_rect, bg_brush);
 
-        if show_border {
-            let border_pen = CreatePen(PS_SOLID, 1, pal.border);
-            let old_pen = SelectObject(mem_dc, border_pen);
-            let old_brush = SelectObject(mem_dc, bg_brush);
-            let _ = Rectangle(mem_dc, 0, 0, width, height);
-            SelectObject(mem_dc, old_brush);
-            SelectObject(mem_dc, old_pen);
-            let _ = DeleteObject(border_pen);
-        }
-        let _ = DeleteObject(bg_brush);
+    if show_border {
+        let border_pen = CreatePen(PS_SOLID, 1, pal.border);
+        let old_pen = SelectObject(mem_dc, border_pen);
+        let old_brush = SelectObject(mem_dc, bg_brush);
+        let _ = Rectangle(mem_dc, 0, 0, width, height);
+        SelectObject(mem_dc, old_brush);
+        SelectObject(mem_dc, old_pen);
+        let _ = DeleteObject(border_pen);
+    }
+    let _ = DeleteObject(bg_brush);
 
-        SetBkMode(mem_dc, TRANSPARENT);
-        let old_font = SelectObject(mem_dc, fonts.speed);
+    SetBkMode(mem_dc, TRANSPARENT);
+    let old_font = SelectObject(mem_dc, fonts.speed);
 
-        let col1_l = s(10);
-        let col1_r = s(78);
-        let col2_l = s(90);
-        let col2_r = s(158);
+    let col1_l = s(10);
+    let col1_r = s(78);
+    let col2_l = s(90);
+    let col2_r = s(158);
 
-        let row1_t = s(3);
-        let row1_b = s(18);
-        let row2_t = s(19);
-        let row2_b = s(31);
-        let bar_y = s(32);
-        let bar_h = s(2).max(2);
+    let row1_t = s(3);
+    let row1_b = s(18);
+    let row2_t = s(19);
+    let row2_b = s(31);
+    let bar_y = s(32);
+    let bar_h = s(2).max(2);
 
-        // Row 1: Network Download (left) & Upload (right)
-        SelectObject(mem_dc, fonts.arrow);
-        SetTextColor(mem_dc, pal.down);
-        draw_text(mem_dc, "↓", col1_l, row1_t, col1_l + s(9), row1_b, DT_LEFT);
+    // Row 1: Network Download (left) & Upload (right)
+    SelectObject(mem_dc, fonts.arrow);
+    SetTextColor(mem_dc, pal.down);
+    draw_text(mem_dc, "↓", col1_l, row1_t, col1_l + s(9), row1_b, DT_LEFT);
 
-        SelectObject(mem_dc, fonts.speed);
-        SetTextColor(mem_dc, pal.text);
-        let down_str = format_speed_compact(metrics.down_bps, use_bits);
-        draw_text(
-            mem_dc,
-            &down_str,
-            col1_l + s(10),
-            row1_t,
-            col1_r,
-            row1_b,
-            DT_LEFT,
-        );
+    SelectObject(mem_dc, fonts.speed);
+    SetTextColor(mem_dc, pal.text);
+    let down_str = format_speed_compact(metrics.down_bps, use_bits);
+    draw_text(
+        mem_dc,
+        &down_str,
+        col1_l + s(10),
+        row1_t,
+        col1_r,
+        row1_b,
+        DT_LEFT,
+    );
 
-        SelectObject(mem_dc, fonts.arrow);
-        SetTextColor(mem_dc, pal.up);
-        draw_text(mem_dc, "↑", col2_l, row1_t, col2_l + s(9), row1_b, DT_LEFT);
+    SelectObject(mem_dc, fonts.arrow);
+    SetTextColor(mem_dc, pal.up);
+    draw_text(mem_dc, "↑", col2_l, row1_t, col2_l + s(9), row1_b, DT_LEFT);
 
-        SelectObject(mem_dc, fonts.speed);
-        SetTextColor(mem_dc, pal.text);
-        let up_str = format_speed_compact(metrics.up_bps, use_bits);
-        draw_text(
-            mem_dc,
-            &up_str,
-            col2_l + s(10),
-            row1_t,
-            col2_r,
-            row1_b,
-            DT_LEFT,
-        );
+    SelectObject(mem_dc, fonts.speed);
+    SetTextColor(mem_dc, pal.text);
+    let up_str = format_speed_compact(metrics.up_bps, use_bits);
+    draw_text(
+        mem_dc,
+        &up_str,
+        col2_l + s(10),
+        row1_t,
+        col2_r,
+        row1_b,
+        DT_LEFT,
+    );
 
-        // Row 2: CPU (left) & RAM (right) with 2px sharp underline bars
-        SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
-        draw_text(
-            mem_dc,
-            "CPU",
-            col1_l,
-            row2_t,
-            col1_l + s(28),
-            row2_b,
-            DT_LEFT,
-        );
+    // Row 2: CPU (left) & RAM (right) with 2px sharp underline bars
+    SelectObject(mem_dc, fonts.stat_label);
+    SetTextColor(mem_dc, pal.muted);
+    draw_text(
+        mem_dc,
+        "CPU",
+        col1_l,
+        row2_t,
+        col1_l + s(28),
+        row2_b,
+        DT_LEFT,
+    );
 
-        let cpu_color = if metrics.cpu_pct >= 85.0 {
+    let cpu_color = if metrics.cpu_pct >= 85.0 {
+        pal.crit
+    } else if metrics.cpu_pct >= 60.0 {
+        pal.warn
+    } else {
+        pal.cpu_ok
+    };
+    SelectObject(mem_dc, fonts.stat_pct);
+    SetTextColor(
+        mem_dc,
+        if metrics.cpu_pct >= 85.0 {
             pal.crit
         } else if metrics.cpu_pct >= 60.0 {
             pal.warn
         } else {
-            pal.cpu_ok
-        };
-        SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(
-            mem_dc,
-            if metrics.cpu_pct >= 85.0 {
-                pal.crit
-            } else if metrics.cpu_pct >= 60.0 {
-                pal.warn
-            } else {
-                pal.text
-            },
-        );
-        let cpu_str = format!("{:.0}%", metrics.cpu_pct.round());
-        draw_text(
-            mem_dc,
-            &cpu_str,
-            col1_l + s(28),
-            row2_t,
-            col1_r,
-            row2_b,
-            DT_RIGHT,
-        );
-        draw_flat_bar(
-            mem_dc,
-            col1_l,
-            bar_y,
-            col1_r - col1_l,
-            bar_h,
-            metrics.cpu_pct,
-            pal.track,
-            cpu_color,
-        );
+            pal.text
+        },
+    );
+    let cpu_str = format!("{:.0}%", metrics.cpu_pct.round());
+    draw_text(
+        mem_dc,
+        &cpu_str,
+        col1_l + s(28),
+        row2_t,
+        col1_r,
+        row2_b,
+        DT_RIGHT,
+    );
+    draw_flat_bar(
+        mem_dc,
+        col1_l,
+        bar_y,
+        col1_r - col1_l,
+        bar_h,
+        metrics.cpu_pct,
+        pal.track,
+        cpu_color,
+    );
 
-        SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
-        draw_text(
-            mem_dc,
-            "RAM",
-            col2_l,
-            row2_t,
-            col2_l + s(30),
-            row2_b,
-            DT_LEFT,
-        );
+    SelectObject(mem_dc, fonts.stat_label);
+    SetTextColor(mem_dc, pal.muted);
+    draw_text(
+        mem_dc,
+        "RAM",
+        col2_l,
+        row2_t,
+        col2_l + s(30),
+        row2_b,
+        DT_LEFT,
+    );
 
-        let ram_color = if metrics.ram_pct >= 88.0 {
+    let ram_color = if metrics.ram_pct >= 88.0 {
+        pal.crit
+    } else if metrics.ram_pct >= 70.0 {
+        pal.warn
+    } else {
+        pal.ram_ok
+    };
+    SelectObject(mem_dc, fonts.stat_pct);
+    SetTextColor(
+        mem_dc,
+        if metrics.ram_pct >= 88.0 {
             pal.crit
         } else if metrics.ram_pct >= 70.0 {
             pal.warn
         } else {
-            pal.ram_ok
-        };
-        SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(
-            mem_dc,
-            if metrics.ram_pct >= 88.0 {
-                pal.crit
-            } else if metrics.ram_pct >= 70.0 {
-                pal.warn
-            } else {
-                pal.text
-            },
-        );
-        let ram_str = format!("{:.0}%", metrics.ram_pct.round());
-        draw_text(
-            mem_dc,
-            &ram_str,
-            col2_l + s(30),
-            row2_t,
-            col2_r,
-            row2_b,
-            DT_RIGHT,
-        );
-        draw_flat_bar(
-            mem_dc,
-            col2_l,
-            bar_y,
-            col2_r - col2_l,
-            bar_h,
-            metrics.ram_pct,
-            pal.track,
-            ram_color,
-        );
+            pal.text
+        },
+    );
+    let ram_str = format!("{:.0}%", metrics.ram_pct.round());
+    draw_text(
+        mem_dc,
+        &ram_str,
+        col2_l + s(30),
+        row2_t,
+        col2_r,
+        row2_b,
+        DT_RIGHT,
+    );
+    draw_flat_bar(
+        mem_dc,
+        col2_l,
+        bar_y,
+        col2_r - col2_l,
+        bar_h,
+        metrics.ram_pct,
+        pal.track,
+        ram_color,
+    );
 
-        SelectObject(mem_dc, old_font);
+    SelectObject(mem_dc, old_font);
 }
 
 pub unsafe fn draw_text(
