@@ -1,6 +1,6 @@
 [package]
 name = "netbar"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 authors = ["Md. Minaruzzaman Shovon <minar.svn@gmail.com>"]
 license = "MIT"

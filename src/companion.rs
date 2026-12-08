@@ -14,6 +14,8 @@ pub enum CatActivity {
     Stretch,
     Play,
     Sleep,
+    BoxSit,
+    BoxSleep,
     Zoomies,
     Alert,
     Petted,
@@ -25,6 +27,8 @@ pub struct CatCompanion {
     pub x_base: f32,
     pub facing_right: bool,
     pub frame: u32,
+    pub in_box: bool,
+    pub extreme_load: bool,
     state_ticks: u32,
     state_duration: u32,
     quiet_ticks: u32,
@@ -45,6 +49,8 @@ impl CatCompanion {
             x_base: BASE_WIDTH as f32 - CAT_BASE_W - 10.0,
             facing_right: false,
             frame: 0,
+            in_box: false,
+            extreme_load: false,
             state_ticks: 0,
             state_duration: 24,
             quiet_ticks: 0,
@@ -69,6 +75,20 @@ impl CatCompanion {
         self.quiet_ticks = 0;
     }
 
+    pub fn toggle_box(&mut self) {
+        self.quiet_ticks = 0;
+        self.state_ticks = 0;
+        if self.in_box {
+            self.in_box = false;
+            self.activity = CatActivity::Sit;
+            self.state_duration = 20;
+        } else {
+            self.in_box = true;
+            self.activity = CatActivity::BoxSit;
+            self.state_duration = 55;
+        }
+    }
+
     pub fn tick(&mut self, metrics: &MetricsSnapshot) {
         self.frame = self.frame.wrapping_add(1);
         self.state_ticks = self.state_ticks.saturating_add(1);
@@ -76,6 +96,7 @@ impl CatCompanion {
         let total_bps = metrics.down_bps + metrics.up_bps;
         let heavy_traffic = total_bps >= 500_000.0;
         let high_load = metrics.cpu_pct >= 80.0 || metrics.ram_pct >= 85.0;
+        self.extreme_load = metrics.cpu_pct >= 95.0;
         let is_quiet = total_bps < 5_000.0 && metrics.cpu_pct < 15.0;
 
         if is_quiet {
@@ -88,12 +109,14 @@ impl CatCompanion {
         if self.activity != CatActivity::Petted {
             if high_load {
                 if self.activity != CatActivity::Alert {
+                    self.in_box = false;
                     self.activity = CatActivity::Alert;
                     self.state_ticks = 0;
                     self.state_duration = 20;
                 }
             } else if heavy_traffic {
                 if self.activity != CatActivity::Zoomies {
+                    self.in_box = false;
                     self.activity = CatActivity::Zoomies;
                     self.state_ticks = 0;
                     self.state_duration = 24;
@@ -106,10 +129,17 @@ impl CatCompanion {
         }
 
         // Wake up when system gets busy
-        if self.activity == CatActivity::Sleep && !is_quiet {
-            self.activity = CatActivity::Stretch;
+        if (self.activity == CatActivity::Sleep || self.activity == CatActivity::BoxSleep)
+            && !is_quiet
+        {
+            if self.activity == CatActivity::BoxSleep {
+                self.activity = CatActivity::BoxSit;
+                self.state_duration = 26;
+            } else {
+                self.activity = CatActivity::Stretch;
+                self.state_duration = 16;
+            }
             self.state_ticks = 0;
-            self.state_duration = 16;
         }
 
         let min_x = 4.0_f32;
@@ -118,7 +148,11 @@ impl CatCompanion {
         self.y_bounce_base = match self.activity {
             CatActivity::Petted if self.state_ticks < 6 => {
                 let p = self.state_ticks as f32 / 5.0;
-                -(p * std::f32::consts::PI).sin() * 4.5
+                -(p * std::f32::consts::PI).sin() * if self.in_box { 2.5 } else { 4.5 }
+            }
+            CatActivity::BoxSit if self.state_ticks < 5 => {
+                let p = self.state_ticks as f32 / 4.0;
+                -(p * std::f32::consts::PI).sin() * 4.0
             }
             CatActivity::Play => -((self.frame as f32 * 0.7).sin().max(0.0) * 2.5),
             _ => 0.0,
@@ -163,14 +197,45 @@ impl CatCompanion {
         if self.state_ticks >= self.state_duration {
             self.state_ticks = 0;
             if self.quiet_ticks >= 130 && !high_load && !heavy_traffic {
-                self.activity = CatActivity::Sleep;
+                if self.in_box {
+                    self.activity = CatActivity::BoxSleep;
+                } else if self.next_rand().is_multiple_of(3) {
+                    self.in_box = true;
+                    self.activity = CatActivity::BoxSleep;
+                } else {
+                    self.in_box = false;
+                    self.activity = CatActivity::Sleep;
+                }
                 self.state_duration = 55;
                 return;
             }
 
             let roll = self.next_rand() % 100;
             self.activity = match self.activity {
-                CatActivity::Petted => CatActivity::Sit,
+                CatActivity::Petted => {
+                    if self.in_box {
+                        CatActivity::BoxSit
+                    } else {
+                        CatActivity::Sit
+                    }
+                }
+                CatActivity::BoxSit => {
+                    if is_quiet && roll < 45 {
+                        CatActivity::BoxSleep
+                    } else if roll < 70 {
+                        CatActivity::BoxSit
+                    } else {
+                        self.in_box = false;
+                        CatActivity::Sit
+                    }
+                }
+                CatActivity::BoxSleep => {
+                    if self.quiet_ticks >= 130 {
+                        CatActivity::BoxSleep
+                    } else {
+                        CatActivity::BoxSit
+                    }
+                }
                 CatActivity::Sleep => {
                     if self.quiet_ticks >= 130 {
                         CatActivity::Sleep
@@ -179,35 +244,47 @@ impl CatCompanion {
                     }
                 }
                 CatActivity::Walk => match roll {
-                    0..=34 => CatActivity::Sit,
-                    35..=54 => CatActivity::Groom,
-                    55..=74 => CatActivity::Play,
-                    75..=89 => CatActivity::Stretch,
+                    0..=30 => CatActivity::Sit,
+                    31..=48 => CatActivity::Groom,
+                    49..=66 => CatActivity::Play,
+                    67..=81 => {
+                        self.in_box = true;
+                        CatActivity::BoxSit
+                    }
+                    82..=91 => CatActivity::Stretch,
                     _ => {
                         self.facing_right = !self.facing_right;
                         CatActivity::Walk
                     }
                 },
-                _ => match roll {
-                    0..=44 => {
-                        if self.x_base <= min_x + 3.0 {
-                            self.facing_right = true;
-                        } else if self.x_base >= max_x - 3.0 {
-                            self.facing_right = false;
-                        } else if (self.next_rand() & 1) == 0 {
-                            self.facing_right = !self.facing_right;
+                _ => {
+                    self.in_box = false;
+                    match roll {
+                        0..=39 => {
+                            if self.x_base <= min_x + 3.0 {
+                                self.facing_right = true;
+                            } else if self.x_base >= max_x - 3.0 {
+                                self.facing_right = false;
+                            } else if (self.next_rand() & 1) == 0 {
+                                self.facing_right = !self.facing_right;
+                            }
+                            CatActivity::Walk
                         }
-                        CatActivity::Walk
+                        40..=56 => CatActivity::Sit,
+                        57..=71 => CatActivity::Groom,
+                        72..=84 => CatActivity::Play,
+                        85..=94 => {
+                            self.in_box = true;
+                            CatActivity::BoxSit
+                        }
+                        _ => CatActivity::Stretch,
                     }
-                    45..=64 => CatActivity::Sit,
-                    65..=79 => CatActivity::Groom,
-                    80..=91 => CatActivity::Play,
-                    _ => CatActivity::Stretch,
-                },
+                }
             };
             self.state_duration = match self.activity {
                 CatActivity::Walk => 24 + (self.next_rand() % 24),
-                CatActivity::Sleep => 50,
+                CatActivity::Sleep | CatActivity::BoxSleep => 50,
+                CatActivity::BoxSit => 38 + (self.next_rand() % 20),
                 CatActivity::Play => 24,
                 CatActivity::Groom => 22,
                 CatActivity::Stretch => 16,
@@ -398,18 +475,113 @@ impl CatCompanion {
                 c.circle(bx, by, 2.9, eye_mint);
                 c.capsule(bx - 1.6, by - 1.0, bx + 1.4, by + 1.2, 0.6, (205, 255, 240));
             }
+            CatActivity::BoxSit | CatActivity::BoxSleep | CatActivity::Petted if self.in_box => {
+                let box_dark = (128, 88, 54);
+                let box_kraft = (204, 156, 108);
+                let box_hi = (224, 180, 134);
+                let box_tape = (238, 224, 198);
+
+                let flap_wiggle = if (self.activity == CatActivity::BoxSit && self.state_ticks < 6)
+                    || self.activity == CatActivity::Petted
+                {
+                    (phase * 2.4).sin() * 2.0
+                } else {
+                    0.0
+                };
+                let is_box_sleep = self.activity == CatActivity::BoxSleep;
+                let is_box_petted = self.activity == CatActivity::Petted;
+                let breath = if is_box_sleep {
+                    (self.frame as f32 * 0.18).sin() * 0.45
+                } else {
+                    0.0
+                };
+                let head_y = if is_box_sleep {
+                    -18.0 + breath
+                } else {
+                    -22.0 + (phase * 0.6).sin() * 0.4
+                };
+
+                // Back interior of cardboard box
+                c.rect(9.0, -16.5, 35.0, -1.0, outline);
+                c.rect(10.0, -15.5, 34.0, -2.0, box_dark);
+
+                // Cat peeking out of the box
+                c.ellipse(22.0, -14.0, 8.8, 5.5, coat);
+                c.draw_head(
+                    22.0,
+                    head_y,
+                    eye_amber,
+                    is_box_sleep || is_box_petted || self.frame.is_multiple_of(26),
+                    false,
+                    if is_box_sleep {
+                        0.0
+                    } else {
+                        (phase * 0.35).sin() * 0.7
+                    },
+                );
+
+                // Front face of cardboard box ("If I fits, I sits")
+                c.rect(9.0, -12.5, 35.0, 0.0, outline);
+                c.rect(10.0, -11.5, 34.0, -0.8, box_kraft);
+                // Side flaps bouncing slightly
+                c.capsule(9.5, -12.2, 6.2, -9.2 + flap_wiggle, 1.5, outline);
+                c.capsule(9.5, -12.2, 6.2, -9.2 + flap_wiggle, 0.9, box_hi);
+                c.capsule(34.5, -12.2, 37.8, -9.2 - flap_wiggle, 1.5, outline);
+                c.capsule(34.5, -12.2, 37.8, -9.2 - flap_wiggle, 0.9, box_hi);
+                // Packaging tape accent on box front
+                c.rect(19.5, -11.5, 24.5, -6.5, box_tape);
+
+                // Cute cream paws draped over front rim of box
+                c.ellipse(15.5, -12.2, 2.7, 2.0, outline);
+                c.ellipse(15.5, -12.2, 1.9, 1.3, cream);
+                c.ellipse(28.5, -12.2, 2.7, 2.0, outline);
+                c.ellipse(28.5, -12.2, 1.9, 1.3, cream);
+
+                if is_box_petted {
+                    c.ellipse_alpha(15.3, head_y + 2.0, 2.0, 1.1, blush, 0.65);
+                    c.ellipse_alpha(28.7, head_y + 2.0, 2.0, 1.1, blush, 0.65);
+                    let t = (self.state_ticks as f32 / 13.0).clamp(0.0, 1.0);
+                    let hy = -35.0 - t * 8.0;
+                    c.draw_heart(22.0, hy, 4.2, blush, 1.0 - t * 0.65);
+                }
+
+                if is_box_sleep {
+                    for i in 0..2 {
+                        let t = ((self.frame + i * 10) % 20) as f32 / 20.0;
+                        let zx = 33.5 + i as f32 * 3.0 + (t * 3.0).sin() * 1.1;
+                        let zy = -25.0 - t * 13.0;
+                        c.draw_z(zx, zy, 3.1 - t * 0.6, (165, 215, 255), 1.0 - t * 0.85);
+                    }
+                }
+            }
             _ => {
                 // Sit, Groom, Alert, Petted
-                let tail_sway = (phase * 0.75).sin() * 2.8;
                 let is_petted = self.activity == CatActivity::Petted;
                 let is_alert = self.activity == CatActivity::Alert;
+                let is_panic = is_alert && self.extreme_load;
                 let is_groom = self.activity == CatActivity::Groom;
-                let blinking = is_petted || is_groom || self.frame.is_multiple_of(26);
+                let tail_sway = if is_panic {
+                    (phase * 3.0).sin() * 4.5
+                } else {
+                    (phase * 0.75).sin() * 2.8
+                };
+                let blinking =
+                    !is_alert && (is_petted || is_groom || self.frame.is_multiple_of(26));
 
-                // Tail curled gracefully behind
-                c.capsule(16.0, -4.5, 8.5, -10.5 + tail_sway, 2.6, outline);
-                c.capsule(16.0, -4.5, 8.5, -10.5 + tail_sway, 1.7, coat);
-                c.circle(8.4, -10.6 + tail_sway, 1.6, cream);
+                // Tail curled gracefully behind (puffed up when CPU >= 95%)
+                let tail_r = if is_panic { 3.6 } else { 2.6 };
+                c.capsule(16.0, -4.5, 8.5, -10.5 + tail_sway, tail_r, outline);
+                c.capsule(16.0, -4.5, 8.5, -10.5 + tail_sway, tail_r - 0.9, coat);
+                if is_panic {
+                    c.circle(7.6, -12.2 + tail_sway, 1.6, outline);
+                    c.circle(7.6, -12.2 + tail_sway, 1.0, coat_hi);
+                }
+                c.circle(
+                    8.4,
+                    -10.6 + tail_sway,
+                    if is_panic { 2.2 } else { 1.6 },
+                    cream,
+                );
 
                 // Seated torso
                 c.ellipse(22.0, -9.5, 9.2, 9.0, outline);
@@ -430,8 +602,17 @@ impl CatCompanion {
                 } else {
                     0.0
                 };
+                let panic_jitter = if is_panic {
+                    if (self.frame & 1) == 0 {
+                        -0.6
+                    } else {
+                        0.6
+                    }
+                } else {
+                    0.0
+                };
                 c.draw_head(
-                    22.2,
+                    22.2 + panic_jitter,
                     -22.5 + head_bob,
                     if is_alert { eye_mint } else { eye_amber },
                     blinking,
@@ -456,9 +637,14 @@ impl CatCompanion {
                     c.draw_heart(22.2, hy, 4.2, blush, 1.0 - t * 0.65);
                 }
 
-                // Alert floating "!" badge
+                // Alert floating "!" badge (+ falling sweat drop at >= 95% CPU)
                 if is_alert && (self.frame % 6) < 5 {
                     c.draw_bang(36.0, -34.0, (255, 195, 70), 1.0);
+                }
+                if is_panic {
+                    let drop_t = (self.frame % 10) as f32 / 10.0;
+                    let sy = -28.0 + drop_t * 6.0;
+                    c.draw_sweat_drop(32.5, sy, (110, 200, 255), 1.0 - drop_t * 0.6);
                 }
             }
         }
@@ -796,6 +982,38 @@ impl CatCanvas<'_> {
         self.blend_segment(px, py + sc, px + sc, py + sc, thick, rgb, alpha);
     }
 
+    fn rect(&mut self, lx0: f32, ly0: f32, lx1: f32, ly1: f32, rgb: (u8, u8, u8)) {
+        let ax = self.to_px_x(lx0);
+        let bx = self.to_px_x(lx1);
+        let x0 = ax.min(bx);
+        let x1 = ax.max(bx);
+        let y0 = self.to_px_y(ly0);
+        let y1 = self.to_px_y(ly1);
+
+        let min_x = x0.floor() as i32;
+        let max_x = x1.ceil() as i32;
+        let min_y = y0.floor() as i32;
+        let max_y = y1.ceil() as i32;
+
+        for y in min_y..=max_y {
+            let cy = (y as f32 + 1.0).min(y1) - (y as f32).max(y0);
+            if cy <= 0.0 {
+                continue;
+            }
+            for x in min_x..=max_x {
+                let cx = (x as f32 + 1.0).min(x1) - (x as f32).max(x0);
+                if cx > 0.0 {
+                    self.blend_px(x, y, rgb, (cx * cy).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+
+    fn draw_sweat_drop(&mut self, x: f32, y: f32, rgb: (u8, u8, u8), alpha: f32) {
+        self.circle_alpha(x, y + 1.0, 1.5, rgb, alpha);
+        self.triangle((x - 1.3, y + 0.6), (x + 1.3, y + 0.6), (x, y - 2.0), rgb);
+    }
+
     fn draw_bang(&mut self, x: f32, y: f32, rgb: (u8, u8, u8), alpha: f32) {
         self.circle_alpha(x, y, 4.2, (22, 25, 34), alpha);
         self.circle_alpha(x, y, 3.3, rgb, alpha);
@@ -890,10 +1108,39 @@ mod tests {
         for _ in 0..200 {
             cat.tick(&quiet);
         }
-        assert_eq!(cat.activity, CatActivity::Sleep);
+        assert!(matches!(
+            cat.activity,
+            CatActivity::Sleep | CatActivity::BoxSleep
+        ));
 
         cat.pet();
         assert_eq!(cat.activity, CatActivity::Petted);
+    }
+
+    #[test]
+    fn toggle_box_and_extreme_cpu_panic() {
+        let mut cat = CatCompanion::new();
+        cat.toggle_box();
+        assert!(cat.in_box);
+        assert_eq!(cat.activity, CatActivity::BoxSit);
+
+        // Petting inside the box keeps the cat in the box
+        cat.pet();
+        assert!(cat.in_box);
+        assert_eq!(cat.activity, CatActivity::Petted);
+
+        // 100% CPU exits the box and activates extreme_load Alert
+        let full_cpu = MetricsSnapshot {
+            cpu_pct: 100.0,
+            ram_pct: 50.0,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            cat.tick(&full_cpu);
+        }
+        assert!(!cat.in_box);
+        assert!(cat.extreme_load);
+        assert_eq!(cat.activity, CatActivity::Alert);
     }
 
     #[test]

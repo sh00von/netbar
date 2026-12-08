@@ -145,6 +145,7 @@ struct AppState {
     mouse_down: bool,
     dragging: bool,
     down_on_cat: bool,
+    last_cat_click: Option<Instant>,
     popup_was_visible_on_down: bool,
     companion: CatCompanion,
     down_cursor_x: i32,
@@ -328,6 +329,7 @@ fn main() {
             mouse_down: false,
             dragging: false,
             down_on_cat: false,
+            last_cat_click: None,
             popup_was_visible_on_down: false,
             companion: CatCompanion::new(),
             down_cursor_x: 0,
@@ -1623,7 +1625,17 @@ unsafe extern "system" fn wnd_proc(
                         st.config.save();
                     }
                 } else if st.down_on_cat {
-                    st.companion.pet();
+                    let now = Instant::now();
+                    let is_dbl = st
+                        .last_cat_click
+                        .is_some_and(|prev| now.duration_since(prev).as_millis() <= 400);
+                    if is_dbl {
+                        st.last_cat_click = None;
+                        st.companion.toggle_box();
+                    } else {
+                        st.last_cat_click = Some(now);
+                        st.companion.pet();
+                    }
                     update_main_visual(hwnd);
                 } else if st.popup_was_visible_on_down {
                     let _ = KillTimer(hwnd, TIMER_PING);
