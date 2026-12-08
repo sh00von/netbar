@@ -16,23 +16,24 @@ use popup::{
     adapter_row_rect, author_footer_rect, paint_popup, popup_scaled_size, rect_contains,
     taskmgr_btn_rect, PopupExtra,
 };
-use render::{create_tray_icon, paint_widget, scale_px, scaled_size, FontSet};
+use render::{create_tray_icon, paint_widget_layered, scale_px, scaled_size, FontSet};
 use theme::resolve_palette;
 use updater::{check_latest_release, UpdateCheckOutcome, RELEASES_PAGE_URL};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, UpdateWindow,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -44,17 +45,20 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetMessageW,
-    GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
-    TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IDYES, LWA_ALPHA, MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindow, GetWindowLongW, GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    GWL_EXSTYLE, GW_HWNDPREV, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDYES,
+    MB_ICONINFORMATION, MB_OK, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNA, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WA_INACTIVE, WINDOWPOS,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_UPDATE: usize = 1;
@@ -253,7 +257,6 @@ fn main() {
 
         apply_corner_style(hwnd, config.rounded_corners);
         apply_corner_style(popup_hwnd, config.rounded_corners);
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), config.opacity, LWA_ALPHA);
 
         let tray_icon = create_tray_icon();
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -304,13 +307,39 @@ fn main() {
             sync_taskbar_dock(hwnd);
         }
         let _ = ShowWindow(hwnd, SW_SHOWNA);
-        let _ = UpdateWindow(hwnd);
+        update_main_visual(hwnd);
         let _ = SetTimer(hwnd, TIMER_UPDATE, refresh_ms, None);
+
+        let hook_fg = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_min = SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZEEND,
+            EVENT_SYSTEM_MINIMIZEEND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        if !hook_fg.is_invalid() {
+            let _ = UnhookWinEvent(hook_fg);
+        }
+        if !hook_min.is_invalid() {
+            let _ = UnhookWinEvent(hook_min);
         }
 
         if let Some(st) = (*std::ptr::addr_of_mut!(APP_STATE)).take() {
@@ -365,6 +394,65 @@ unsafe fn resolve_initial_position(config: &AppConfig, width: i32, height: i32) 
     default_position(width, height)
 }
 
+unsafe fn update_main_visual(hwnd: HWND) {
+    if let Some(st) = state_ref() {
+        if st.user_hidden {
+            return;
+        }
+        let pal = resolve_palette(st.config.theme, st.light_theme, &st.config.colors);
+        paint_widget_layered(
+            hwnd,
+            st.width,
+            st.height,
+            st.dpi,
+            &st.fonts,
+            &st.metrics,
+            &pal,
+            st.config.use_bits,
+            st.config.show_border,
+            st.config.opacity,
+        );
+    }
+}
+
+unsafe fn ensure_topmost(hwnd: HWND) {
+    let Some(st) = state_ref() else {
+        return;
+    };
+    if !st.config.always_on_top || st.user_hidden || st.menu_open {
+        return;
+    }
+    let needs_raise = match GetWindow(hwnd, GW_HWNDPREV) {
+        Ok(prev) => !prev.is_invalid(),
+        Err(_) => false,
+    };
+    if needs_raise {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW,
+        );
+    }
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    if let Some(st) = state_ref() {
+        ensure_topmost(st.main_hwnd);
+    }
+}
+
 unsafe fn sync_taskbar_dock(hwnd: HWND) {
     let st = state_mut();
     if !st.config.dock_in_taskbar || st.user_hidden || st.menu_open {
@@ -374,12 +462,17 @@ unsafe fn sync_taskbar_dock(hwnd: HWND) {
     let Ok(tray_wnd) = FindWindowW(w!("Shell_TrayWnd"), None) else {
         return;
     };
-    if tray_wnd.is_invalid() {
+    if tray_wnd.is_invalid() || !IsWindowVisible(tray_wnd).as_bool() {
         return;
     }
 
     let mut tray_rect = RECT::default();
     if GetWindowRect(tray_wnd, &mut tray_rect).is_err() {
+        return;
+    }
+    let tray_h = tray_rect.bottom - tray_rect.top;
+    let tray_w = tray_rect.right - tray_rect.left;
+    if tray_h < st.height || tray_w <= 4 {
         return;
     }
 
@@ -395,18 +488,32 @@ unsafe fn sync_taskbar_dock(hwnd: HWND) {
         (tray_rect.right - st.width - scale_px(180, st.dpi)).max(tray_rect.left + 8)
     };
 
-    let tray_h = tray_rect.bottom - tray_rect.top;
     let y = tray_rect.top + ((tray_h - st.height) / 2);
 
-    let _ = SetWindowPos(
-        hwnd,
-        HWND_TOPMOST,
-        x,
-        y,
-        st.width,
-        st.height,
-        SWP_NOACTIVATE,
-    );
+    let mut cur_rect = RECT::default();
+    let pos_changed = GetWindowRect(hwnd, &mut cur_rect).is_err()
+        || cur_rect.left != x
+        || cur_rect.top != y
+        || (cur_rect.right - cur_rect.left) != st.width
+        || (cur_rect.bottom - cur_rect.top) != st.height;
+
+    if pos_changed {
+        let _ = SetWindowPos(
+            hwnd,
+            if st.config.always_on_top {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            x,
+            y,
+            st.width,
+            st.height,
+            SWP_NOACTIVATE | SWP_NOREDRAW,
+        );
+    } else {
+        ensure_topmost(hwnd);
+    }
 }
 
 unsafe fn undock_from_taskbar(hwnd: HWND) {
@@ -516,8 +623,15 @@ unsafe fn toggle_popup(main_hwnd: HWND) {
         py = py.clamp(m.top + 4, (m.bottom - ph - 4).max(m.top + 4));
     }
 
-    let _ = SetWindowPos(popup, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE);
-    let _ = ShowWindow(popup, SW_SHOW);
+    let _ = SetWindowPos(
+        popup,
+        HWND_TOPMOST,
+        px,
+        py,
+        pw,
+        ph,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
     let _ = SetForegroundWindow(popup);
     let _ = InvalidateRect(popup, None, false);
     start_ping_check(main_hwnd);
@@ -982,7 +1096,7 @@ unsafe fn set_opacity(hwnd: HWND, alpha: u8) {
     let st = state_mut();
     st.config.opacity = alpha;
     st.config.save();
-    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+    update_main_visual(hwnd);
 }
 
 unsafe fn set_refresh_ms(hwnd: HWND, ms: u32) {
@@ -1020,12 +1134,11 @@ unsafe fn reload_config(hwnd: HWND) {
     st.sampler.set_adapter_luid(st.config.adapter_luid);
     apply_corner_style(hwnd, st.config.rounded_corners);
     apply_corner_style(st.popup_hwnd, st.config.rounded_corners);
-    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), st.config.opacity, LWA_ALPHA);
     set_click_through(hwnd, st.config.click_through);
     set_always_on_top(hwnd, st.config.always_on_top);
     let _ = KillTimer(hwnd, TIMER_UPDATE);
     let _ = SetTimer(hwnd, TIMER_UPDATE, st.config.refresh_ms, None);
-    let _ = InvalidateRect(hwnd, None, false);
+    update_main_visual(hwnd);
     if IsWindowVisible(st.popup_hwnd).as_bool() {
         let _ = InvalidateRect(st.popup_hwnd, None, false);
     }
@@ -1088,7 +1201,7 @@ unsafe extern "system" fn popup_wnd_proc(
                 st.config.adapter_luid = next_luid;
                 st.config.save();
                 let _ = InvalidateRect(hwnd, None, false);
-                let _ = InvalidateRect(st.main_hwnd, None, false);
+                update_main_visual(st.main_hwnd);
             } else if rect_contains(&btn_rect, x, y) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 ShellExecuteW(
@@ -1147,12 +1260,36 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
 
+        WM_WINDOWPOSCHANGING => {
+            if let Some(st) = state_ref() {
+                if st.config.always_on_top && !st.user_hidden && !st.menu_open && lparam.0 != 0 {
+                    let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                    if (wp.flags & SWP_NOZORDER).0 == 0 && wp.hwndInsertAfter != HWND_TOPMOST {
+                        wp.hwndInsertAfter = HWND_TOPMOST;
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        WM_DISPLAYCHANGE => {
+            if let Some(st) = state_ref() {
+                if st.config.dock_in_taskbar {
+                    sync_taskbar_dock(hwnd);
+                } else {
+                    ensure_topmost(hwnd);
+                }
+                update_main_visual(hwnd);
+            }
+            LRESULT(0)
+        }
+
         WM_SETTINGCHANGE => {
             let st = state_mut();
             let light = is_system_light_theme();
             if st.light_theme != light {
                 st.light_theme = light;
-                let _ = InvalidateRect(hwnd, None, false);
+                update_main_visual(hwnd);
                 if IsWindowVisible(st.popup_hwnd).as_bool() {
                     let _ = InvalidateRect(st.popup_hwnd, None, false);
                 }
@@ -1162,21 +1299,7 @@ unsafe extern "system" fn wnd_proc(
 
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            if let Some(st) = state_ref() {
-                let pal = resolve_palette(st.config.theme, st.light_theme, &st.config.colors);
-                paint_widget(
-                    hdc,
-                    st.width,
-                    st.height,
-                    st.dpi,
-                    &st.fonts,
-                    &st.metrics,
-                    &pal,
-                    st.config.use_bits,
-                    st.config.show_border,
-                );
-            }
+            let _hdc = BeginPaint(hwnd, &mut ps);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -1226,8 +1349,12 @@ unsafe extern "system" fn wnd_proc(
             } else if wparam.0 == TIMER_UPDATE {
                 let st = state_mut();
                 st.metrics = st.sampler.sample();
-                sync_taskbar_dock(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
+                if st.config.dock_in_taskbar {
+                    sync_taskbar_dock(hwnd);
+                } else {
+                    ensure_topmost(hwnd);
+                }
+                update_main_visual(hwnd);
                 if IsWindowVisible(st.popup_hwnd).as_bool() {
                     let _ = InvalidateRect(st.popup_hwnd, None, false);
                 }
@@ -1340,6 +1467,7 @@ unsafe extern "system" fn wnd_proc(
                         let st = state_mut();
                         st.user_hidden = false;
                         let _ = ShowWindow(hwnd, SW_SHOWNA);
+                        update_main_visual(hwnd);
                         set_always_on_top(hwnd, st.config.always_on_top);
                     }
                 }
@@ -1359,8 +1487,11 @@ unsafe extern "system" fn wnd_proc(
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     } else {
                         let _ = ShowWindow(hwnd, SW_SHOWNA);
+                        update_main_visual(hwnd);
                         if st.config.dock_in_taskbar {
                             sync_taskbar_dock(hwnd);
+                        } else {
+                            ensure_topmost(hwnd);
                         }
                     }
                 }
@@ -1374,14 +1505,14 @@ unsafe extern "system" fn wnd_proc(
                     } else {
                         undock_from_taskbar(hwnd);
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    update_main_visual(hwnd);
                 }
                 CMD_TOGGLE_UNITS => {
                     let st = state_mut();
                     st.config.use_bits = !st.config.use_bits;
                     let use_bits = st.config.use_bits;
                     st.config.save();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    update_main_visual(hwnd);
                     update_tray_tooltip(hwnd, &st.metrics, use_bits);
                 }
                 CMD_LOCK_POSITION => {
@@ -1405,7 +1536,7 @@ unsafe extern "system" fn wnd_proc(
                     let st = state_mut();
                     st.config.theme = (cmd - CMD_THEME_AUTO) as u8;
                     st.config.save();
-                    let _ = InvalidateRect(hwnd, None, false);
+                    update_main_visual(hwnd);
                     if IsWindowVisible(st.popup_hwnd).as_bool() {
                         let _ = InvalidateRect(st.popup_hwnd, None, false);
                     }
@@ -1482,7 +1613,7 @@ unsafe extern "system" fn wnd_proc(
             );
             apply_corner_style(hwnd, st.config.rounded_corners);
             apply_corner_style(st.popup_hwnd, st.config.rounded_corners);
-            let _ = InvalidateRect(hwnd, None, false);
+            update_main_visual(hwnd);
             LRESULT(0)
         }
 

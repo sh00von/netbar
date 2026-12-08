@@ -1,17 +1,19 @@
 use crate::metrics::{format_speed_compact, MetricsSnapshot};
 use crate::theme::Palette;
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect,
-    Rectangle, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
-    TRANSPARENT,
+    GetDC, Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
+    HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA,
+};
 
 pub const BASE_WIDTH: i32 = 168;
 pub const BASE_HEIGHT: i32 = 38;
@@ -103,8 +105,69 @@ impl Drop for FontSet {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_widget(
-    hdc: HDC,
+pub fn paint_widget_layered(
+    hwnd: HWND,
+    width: i32,
+    height: i32,
+    dpi: u32,
+    fonts: &FontSet,
+    metrics: &MetricsSnapshot,
+    pal: &Palette,
+    use_bits: bool,
+    show_border: bool,
+    opacity: u8,
+) {
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let mem_bmp = CreateCompatibleBitmap(screen_dc, width, height);
+        let old_bmp = SelectObject(mem_dc, mem_bmp);
+
+        paint_widget_to_dc(
+            mem_dc,
+            width,
+            height,
+            dpi,
+            fonts,
+            metrics,
+            pal,
+            use_bits,
+            show_border,
+        );
+
+        let size = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let src_pt = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: opacity,
+            AlphaFormat: 0,
+        };
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            None,
+            Some(&size),
+            mem_dc,
+            Some(&src_pt),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+
+        SelectObject(mem_dc, old_bmp);
+        let _ = DeleteObject(mem_bmp);
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_widget_to_dc(
+    mem_dc: HDC,
     width: i32,
     height: i32,
     dpi: u32,
@@ -114,12 +177,7 @@ pub fn paint_widget(
     use_bits: bool,
     show_border: bool,
 ) {
-    unsafe {
-        let mem_dc = CreateCompatibleDC(hdc);
-        let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
-        let old_bmp = SelectObject(mem_dc, mem_bmp);
-
-        let s = |v: i32| scale_px(v, dpi);
+    let s = |v: i32| scale_px(v, dpi);
 
         // Flat background
         let bg_brush = CreateSolidBrush(pal.bg);
@@ -296,13 +354,6 @@ pub fn paint_widget(
         );
 
         SelectObject(mem_dc, old_font);
-
-        let _ = BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
-
-        SelectObject(mem_dc, old_bmp);
-        let _ = DeleteObject(mem_bmp);
-        let _ = DeleteDC(mem_dc);
-    }
 }
 
 pub unsafe fn draw_text(
