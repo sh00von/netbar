@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-release:
@@ -54,6 +56,14 @@ jobs:
           Get-FileHash dist\*.exe, dist\*.msi -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist\SHA256SUMS.txt
+
+      - name: Generate artifact build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/netbar-x86_64.msi
+            dist/netbar-setup-x86_64.exe
+            dist/netbar-x86_64-portable.exe
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

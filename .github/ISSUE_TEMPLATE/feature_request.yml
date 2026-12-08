@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new feature, theme, or companion activity
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Feature Description
+      description: Describe what you would like NetBar to do.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Use Case
+      description: Why would this be useful for your workflow?
