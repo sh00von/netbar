@@ -1,18 +1,26 @@
 use crate::config::DailyUsage;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, FILETIME};
+#[cfg(target_os = "windows")]
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetAdaptersAddresses, GetIfTable2, GAA_FLAG_SKIP_ANYCAST,
     GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
     MIB_IF_TABLE2,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::GetSystemTimes;
 
+#[cfg(target_os = "windows")]
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+#[cfg(target_os = "windows")]
 const IF_TYPE_TUNNEL: u32 = 131;
 pub const HISTORY_LEN: usize = 60;
 
@@ -254,6 +262,7 @@ fn compute_adapter_deltas(
     (delta_in, delta_out)
 }
 
+#[cfg(target_os = "windows")]
 fn read_network_octets_map(selected_luid: u64) -> HashMap<u64, (u64, u64)> {
     unsafe {
         let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
@@ -318,6 +327,7 @@ fn read_network_octets_map(selected_luid: u64) -> HashMap<u64, (u64, u64)> {
 }
 
 /// Enumerates active non-loopback network adapters with friendly names and IPv4 addresses.
+#[cfg(target_os = "windows")]
 pub fn list_active_adapters() -> Vec<AdapterInfo> {
     unsafe {
         let ipv4_map = read_adapter_ipv4_map();
@@ -367,11 +377,13 @@ pub fn list_active_adapters() -> Vec<AdapterInfo> {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn utf16_z(slice: &[u16]) -> String {
     let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
     String::from_utf16_lossy(&slice[..end]).trim().to_string()
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn read_adapter_ipv4_map() -> HashMap<u64, (String, Option<String>)> {
     let mut map = HashMap::new();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
@@ -429,11 +441,13 @@ unsafe fn read_adapter_ipv4_map() -> HashMap<u64, (String, Option<String>)> {
     map
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn filetime_to_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
 }
 
+#[cfg(target_os = "windows")]
 fn read_cpu_times() -> (u64, u64, u64) {
     unsafe {
         let mut idle = FILETIME::default();
@@ -451,6 +465,7 @@ fn read_cpu_times() -> (u64, u64, u64) {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn read_memory() -> (f32, f32, f32) {
     unsafe {
         let mut status = MEMORYSTATUSEX {
@@ -467,6 +482,205 @@ fn read_memory() -> (f32, f32, f32) {
             (0.0, 0.0, 0.0)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn iface_luid(name: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash.max(1)
+}
+
+#[cfg(target_os = "linux")]
+fn is_virtual_iface(name: &str) -> bool {
+    name == "lo"
+        || name.starts_with("docker")
+        || name.starts_with("veth")
+        || name.starts_with("br-")
+        || name.starts_with("virbr")
+}
+
+#[cfg(target_os = "linux")]
+fn is_iface_up(name: &str) -> bool {
+    let path = format!("/sys/class/net/{}/operstate", name);
+    let Ok(state) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let s = state.trim();
+    s == "up" || (s == "unknown" && !is_virtual_iface(name))
+}
+
+#[cfg(target_os = "linux")]
+fn read_network_octets_map(selected_luid: u64) -> HashMap<u64, (u64, u64)> {
+    let Ok(content) = std::fs::read_to_string("/proc/net/dev") else {
+        return HashMap::new();
+    };
+    let mut all_rows: Vec<(String, u64, u64, u64)> = Vec::new();
+    for line in content.lines().skip(2) {
+        let Some((name_part, stats_part)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name_part.trim();
+        let mut cols = stats_part.split_whitespace();
+        let rx: u64 = cols.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let tx: u64 = cols.nth(7).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let luid = iface_luid(name);
+        all_rows.push((name.to_string(), luid, rx, tx));
+    }
+
+    if selected_luid != 0 {
+        if let Some((_, luid, rx, tx)) = all_rows.iter().find(|r| r.1 == selected_luid) {
+            let mut map = HashMap::with_capacity(1);
+            map.insert(*luid, (*rx, *tx));
+            return map;
+        }
+    }
+
+    let mut hw_map = HashMap::new();
+    let mut fallback_map = HashMap::new();
+    for (name, luid, rx, tx) in all_rows {
+        if name == "lo" || !is_iface_up(&name) {
+            continue;
+        }
+        if !is_virtual_iface(&name) {
+            hw_map.insert(luid, (rx, tx));
+        } else {
+            fallback_map.insert(luid, (rx, tx));
+        }
+    }
+
+    if !hw_map.is_empty() {
+        hw_map
+    } else {
+        fallback_map
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_ipv4_map() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) != 0 || ifap.is_null() {
+            return map;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_name.is_null()
+                && !ifa.ifa_addr.is_null()
+                && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET
+            {
+                let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
+                    .to_string_lossy()
+                    .into_owned();
+                let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                let b = sin.sin_addr.s_addr.to_ne_bytes();
+                map.entry(name)
+                    .or_insert_with(|| format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]));
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(ifap);
+    }
+    map
+}
+
+#[cfg(target_os = "linux")]
+pub fn list_active_adapters() -> Vec<AdapterInfo> {
+    let ipv4_map = read_linux_ipv4_map();
+    let Ok(content) = std::fs::read_to_string("/proc/net/dev") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in content.lines().skip(2) {
+        let Some((name_part, _)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name_part.trim();
+        if is_virtual_iface(name) || !is_iface_up(name) {
+            continue;
+        }
+        out.push(AdapterInfo {
+            luid: iface_luid(name),
+            name: name.to_string(),
+            ipv4: ipv4_map.get(name).cloned(),
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn read_cpu_times() -> (u64, u64, u64) {
+    let Ok(content) = std::fs::read_to_string("/proc/stat") else {
+        return (0, 0, 0);
+    };
+    let Some(first) = content.lines().next() else {
+        return (0, 0, 0);
+    };
+    let nums: Vec<u64> = first
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return (0, 0, 0);
+    }
+    let user = nums[0];
+    let nice = nums[1];
+    let system = nums[2];
+    let idle = nums[3];
+    let iowait = nums.get(4).copied().unwrap_or(0);
+    let irq = nums.get(5).copied().unwrap_or(0);
+    let softirq = nums.get(6).copied().unwrap_or(0);
+    let steal = nums.get(7).copied().unwrap_or(0);
+
+    let idle_total = idle.saturating_add(iowait);
+    let kernel_total = system
+        .saturating_add(irq)
+        .saturating_add(softirq)
+        .saturating_add(steal)
+        .saturating_add(idle_total);
+    let user_total = user.saturating_add(nice);
+    (idle_total, kernel_total, user_total)
+}
+
+#[cfg(target_os = "linux")]
+fn read_memory() -> (f32, f32, f32) {
+    let Ok(content) = std::fs::read_to_string("/proc/meminfo") else {
+        return (0.0, 0.0, 0.0);
+    };
+    let mut total_kb: u64 = 0;
+    let mut avail_kb: u64 = 0;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        }
+    }
+    if total_kb == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let used_kb = total_kb.saturating_sub(avail_kb);
+    let pct = ((used_kb as f64 / total_kb as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    const KIB_PER_GIB: f64 = 1024.0 * 1024.0;
+    (
+        pct,
+        (used_kb as f64 / KIB_PER_GIB) as f32,
+        (total_kb as f64 / KIB_PER_GIB) as f32,
+    )
 }
 
 pub fn format_bytes(bytes: u64) -> String {

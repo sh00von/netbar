@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NetBar
+GenericName=Network & System Monitor
+Comment=Lightweight network speed, CPU, and RAM monitor with companion mode
+Exec=netbar
+Icon=netbar
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=network;bandwidth;speed;cpu;ram;monitor;
+StartupNotify=false

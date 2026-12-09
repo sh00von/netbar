@@ -4,12 +4,12 @@
 
 # NetBar — Windows Network Speed, CPU & RAM Monitor
 
-**Ultra-lightweight native Rust internet speed meter, CPU & RAM monitor, and interactive desktop cat companion for Windows 10 & Windows 11.**
+**Ultra-lightweight native Rust internet speed meter, CPU & RAM monitor, and interactive desktop cat companion for Windows 10/11 & Linux (X11).**
 
 [![CI](https://github.com/sh00von/netbar/actions/workflows/ci.yml/badge.svg)](https://github.com/sh00von/netbar/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sh00von/netbar?style=flat&color=00E5A0)](https://github.com/sh00von/netbar/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/sh00von/netbar/total?style=flat&color=00D2FF)](https://github.com/sh00von/netbar/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat)](https://github.com/sh00von/netbar/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20X11-0078D6?style=flat)](https://github.com/sh00von/netbar/releases)
 [![Built with Rust](https://img.shields.io/badge/rust-pure%20Win32-orange?style=flat)](Cargo.toml)
 [![Size](https://img.shields.io/badge/binary-~363%20KB-111316?style=flat)](https://github.com/sh00von/netbar/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
@@ -99,6 +99,31 @@ cargo build --release
 
 ---
 
+## Installation (Linux — X11 / XWayland)
+
+### `.deb` Package (Ubuntu, Debian, Mint, Pop!_OS)
+Download `netbar-x86_64.deb` from [**GitHub Releases**](https://github.com/sh00von/netbar/releases/latest):
+```bash
+sudo dpkg -i netbar-x86_64.deb
+```
+
+### AppImage (Portable — Any Distro)
+Download `netbar-x86_64.AppImage` from [**GitHub Releases**](https://github.com/sh00von/netbar/releases/latest):
+```bash
+chmod +x netbar-x86_64.AppImage
+./netbar-x86_64.AppImage
+```
+
+### Build from Source (Linux)
+```bash
+git clone https://github.com/sh00von/netbar.git
+cd netbar
+cargo build --release
+./target/release/netbar
+```
+
+---
+
 ## Controls & Mouse Actions
 
 | Action | Target | Result |
@@ -113,7 +138,7 @@ cargo build --release
 
 ## Configuration (`config.ini`)
 
-Open `%APPDATA%\NetBar\config.ini` via **Right-Click → Config → Open config.ini**, edit values, and click **Config → Reload Config** to apply immediately:
+Open `%APPDATA%\NetBar\config.ini` (Windows) or `~/.config/netbar/config.ini` (Linux) via **Right-Click → Config → Open config.ini**, edit values, and click **Config → Reload Config** to apply immediately:
 
 | Key | Default | Description |
 | :--- | :--- | :--- |

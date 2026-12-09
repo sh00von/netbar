@@ -1,6 +1,5 @@
+use crate::layout::{scale_px, UiRect, BASE_WIDTH};
 use crate::metrics::MetricsSnapshot;
-use crate::render::{scale_px, BASE_WIDTH};
-use windows::Win32::Foundation::RECT;
 
 pub const CAT_STRIP_BASE_H: i32 = 48;
 const CAT_BASE_W: f32 = 44.0;
@@ -293,14 +292,14 @@ impl CatCompanion {
         }
     }
 
-    pub fn sprite_rect(&self, dpi: u32) -> RECT {
+    pub fn sprite_rect(&self, dpi: u32) -> UiRect {
         let strip_h = scale_px(CAT_STRIP_BASE_H, dpi);
         let s = dpi as f32 / 96.0;
         let w = (CAT_BASE_W * s).round() as i32;
         let h = (CAT_BASE_H * s).round() as i32;
         let left = (self.x_base * s).round() as i32;
         let top = (strip_h - h + (self.y_bounce_base * s).round() as i32).max(0);
-        RECT {
+        UiRect {
             left,
             top,
             right: left + w,

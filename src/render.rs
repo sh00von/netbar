@@ -1,6 +1,7 @@
 use crate::companion::{premultiply_bgra, CatCompanion};
+pub use crate::layout::{scale_px, scaled_size, BASE_HEIGHT, BASE_WIDTH};
 use crate::metrics::{format_speed_compact, MetricsSnapshot};
-use crate::theme::Palette;
+use crate::theme::{Color, Palette};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -15,18 +16,6 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA,
 };
-
-pub const BASE_WIDTH: i32 = 168;
-pub const BASE_HEIGHT: i32 = 38;
-
-#[inline]
-pub fn scale_px(px: i32, dpi: u32) -> i32 {
-    ((px as f32) * (dpi as f32 / 96.0)).round() as i32
-}
-
-pub fn scaled_size(dpi: u32) -> (i32, i32) {
-    (scale_px(BASE_WIDTH, dpi), scale_px(BASE_HEIGHT, dpi))
-}
 
 pub struct FontSet {
     pub speed: HFONT,
@@ -339,7 +328,7 @@ unsafe fn paint_widget_to_dc(
     let s = |v: i32| scale_px(v, dpi);
 
     // Flat background
-    let bg_brush = CreateSolidBrush(pal.bg);
+    let bg_brush = CreateSolidBrush(pal.bg.as_colorref());
     let full_rect = RECT {
         left: 0,
         top: 0,
@@ -349,7 +338,7 @@ unsafe fn paint_widget_to_dc(
     FillRect(mem_dc, &full_rect, bg_brush);
 
     if show_border {
-        let border_pen = CreatePen(PS_SOLID, 1, pal.border);
+        let border_pen = CreatePen(PS_SOLID, 1, pal.border.as_colorref());
         let old_pen = SelectObject(mem_dc, border_pen);
         let old_brush = SelectObject(mem_dc, bg_brush);
         let _ = Rectangle(mem_dc, 0, 0, width, height);
@@ -376,11 +365,11 @@ unsafe fn paint_widget_to_dc(
 
     // Row 1: Network Download (left) & Upload (right)
     SelectObject(mem_dc, fonts.arrow);
-    SetTextColor(mem_dc, pal.down);
+    SetTextColor(mem_dc, pal.down.as_colorref());
     draw_text(mem_dc, "↓", col1_l, row1_t, col1_l + s(9), row1_b, DT_LEFT);
 
     SelectObject(mem_dc, fonts.speed);
-    SetTextColor(mem_dc, pal.text);
+    SetTextColor(mem_dc, pal.text.as_colorref());
     let down_str = format_speed_compact(metrics.down_bps, use_bits);
     draw_text(
         mem_dc,
@@ -393,11 +382,11 @@ unsafe fn paint_widget_to_dc(
     );
 
     SelectObject(mem_dc, fonts.arrow);
-    SetTextColor(mem_dc, pal.up);
+    SetTextColor(mem_dc, pal.up.as_colorref());
     draw_text(mem_dc, "↑", col2_l, row1_t, col2_l + s(9), row1_b, DT_LEFT);
 
     SelectObject(mem_dc, fonts.speed);
-    SetTextColor(mem_dc, pal.text);
+    SetTextColor(mem_dc, pal.text.as_colorref());
     let up_str = format_speed_compact(metrics.up_bps, use_bits);
     draw_text(
         mem_dc,
@@ -411,7 +400,7 @@ unsafe fn paint_widget_to_dc(
 
     // Row 2: CPU (left) & RAM (right) with 2px sharp underline bars
     SelectObject(mem_dc, fonts.stat_label);
-    SetTextColor(mem_dc, pal.muted);
+    SetTextColor(mem_dc, pal.muted.as_colorref());
     draw_text(
         mem_dc,
         "CPU",
@@ -432,13 +421,14 @@ unsafe fn paint_widget_to_dc(
     SelectObject(mem_dc, fonts.stat_pct);
     SetTextColor(
         mem_dc,
-        if metrics.cpu_pct >= 85.0 {
+        (if metrics.cpu_pct >= 85.0 {
             pal.crit
         } else if metrics.cpu_pct >= 60.0 {
             pal.warn
         } else {
             pal.text
-        },
+        })
+        .as_colorref(),
     );
     let cpu_str = format!("{:.0}%", metrics.cpu_pct.round());
     draw_text(
@@ -462,7 +452,7 @@ unsafe fn paint_widget_to_dc(
     );
 
     SelectObject(mem_dc, fonts.stat_label);
-    SetTextColor(mem_dc, pal.muted);
+    SetTextColor(mem_dc, pal.muted.as_colorref());
     draw_text(
         mem_dc,
         "RAM",
@@ -483,13 +473,14 @@ unsafe fn paint_widget_to_dc(
     SelectObject(mem_dc, fonts.stat_pct);
     SetTextColor(
         mem_dc,
-        if metrics.ram_pct >= 88.0 {
+        (if metrics.ram_pct >= 88.0 {
             pal.crit
         } else if metrics.ram_pct >= 70.0 {
             pal.warn
         } else {
             pal.text
-        },
+        })
+        .as_colorref(),
     );
     let ram_str = format!("{:.0}%", metrics.ram_pct.round());
     draw_text(
@@ -547,10 +538,10 @@ pub unsafe fn draw_flat_bar(
     w: i32,
     h: i32,
     pct: f32,
-    track_color: COLORREF,
-    fill_color: COLORREF,
+    track_color: Color,
+    fill_color: Color,
 ) {
-    let track_brush = CreateSolidBrush(track_color);
+    let track_brush = CreateSolidBrush(track_color.as_colorref());
     let track_rect = RECT {
         left: x,
         top: y,
@@ -563,7 +554,7 @@ pub unsafe fn draw_flat_bar(
     let ratio = (pct / 100.0).clamp(0.0, 1.0);
     let fill_w = (w as f32 * ratio).round() as i32;
     if fill_w > 0 {
-        let fill_brush = CreateSolidBrush(fill_color);
+        let fill_brush = CreateSolidBrush(fill_color.as_colorref());
         let fill_rect = RECT {
             left: x,
             top: y,

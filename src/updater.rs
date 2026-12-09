@@ -1,4 +1,6 @@
+#[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
@@ -36,6 +38,7 @@ pub fn check_latest_release() -> UpdateCheckOutcome {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn fetch_latest_release_redirect() -> Option<String> {
     unsafe {
         let ua: Vec<u16> = format!("NetBar/{}", env!("CARGO_PKG_VERSION"))
@@ -116,6 +119,27 @@ fn fetch_latest_release_redirect() -> Option<String> {
 
         location
     }
+}
+
+#[cfg(target_os = "linux")]
+fn fetch_latest_release_redirect() -> Option<String> {
+    let ua = format!("NetBar/{}", env!("CARGO_PKG_VERSION"));
+    let output = std::process::Command::new("curl")
+        .args(["-fsSI", "--max-time", "6", "-A", &ua, RELEASES_PAGE_URL])
+        .output()
+        .ok()?;
+    let headers = String::from_utf8_lossy(&output.stdout);
+    for line in headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("location") {
+                let loc = v.trim();
+                if !loc.is_empty() {
+                    return Some(loc.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn extract_tag_from_release_url(url: &str) -> Option<String> {

@@ -1,8 +1,11 @@
+pub use crate::layout::{
+    adapter_row_rect, author_footer_rect, popup_scaled_size, taskmgr_btn_rect, PopupExtra, UiRect,
+};
 use crate::metrics::{
     format_bytes, format_speed_compact, MetricsSnapshot, SpeedHistory, HISTORY_LEN,
 };
 use crate::render::{draw_text, scale_px, FontSet};
-use crate::theme::Palette;
+use crate::theme::{Color, Palette};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DeleteDC,
@@ -10,56 +13,18 @@ use windows::Win32::Graphics::Gdi::{
     DT_CENTER, DT_LEFT, DT_RIGHT, HDC, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 
-pub const POPUP_BASE_W: i32 = 260;
-pub const POPUP_BASE_H: i32 = 282;
-
-#[derive(Debug, Clone, Default)]
-pub struct PopupExtra {
-    pub week_bytes: u64,
-    pub month_bytes: u64,
-    pub monthly_cap_gb: u32,
-    pub ping_ms: Option<u32>,
-    pub wifi_ssid: Option<String>,
-    pub wifi_signal: Option<u32>,
-    pub public_ip: Option<String>,
+pub fn rect_contains(r: &UiRect, x: i32, y: i32) -> bool {
+    r.contains(x, y)
 }
 
-pub fn popup_scaled_size(dpi: u32) -> (i32, i32) {
-    (scale_px(POPUP_BASE_W, dpi), scale_px(POPUP_BASE_H, dpi))
-}
-
-pub fn adapter_row_rect(dpi: u32) -> RECT {
-    let s = |v: i32| scale_px(v, dpi);
+#[inline]
+fn to_win_rect(r: UiRect) -> RECT {
     RECT {
-        left: s(12),
-        top: s(180),
-        right: s(POPUP_BASE_W - 12),
-        bottom: s(202),
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
     }
-}
-
-pub fn taskmgr_btn_rect(dpi: u32) -> RECT {
-    let s = |v: i32| scale_px(v, dpi);
-    RECT {
-        left: s(12),
-        top: s(234),
-        right: s(POPUP_BASE_W - 12),
-        bottom: s(254),
-    }
-}
-
-pub fn author_footer_rect(dpi: u32) -> RECT {
-    let s = |v: i32| scale_px(v, dpi);
-    RECT {
-        left: s(12),
-        top: s(259),
-        right: s(POPUP_BASE_W - 12),
-        bottom: s(276),
-    }
-}
-
-pub fn rect_contains(r: &RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -84,7 +49,7 @@ pub fn paint_popup(
         let s = |v: i32| scale_px(v, dpi);
 
         // Background + crisp 1px outer frame
-        let bg_brush = CreateSolidBrush(pal.bg);
+        let bg_brush = CreateSolidBrush(pal.bg.as_colorref());
         let full = RECT {
             left: 0,
             top: 0,
@@ -93,7 +58,7 @@ pub fn paint_popup(
         };
         FillRect(mem_dc, &full, bg_brush);
 
-        let border_pen = CreatePen(PS_SOLID, 1, pal.border);
+        let border_pen = CreatePen(PS_SOLID, 1, pal.border.as_colorref());
         let old_pen = SelectObject(mem_dc, border_pen);
         let old_brush = SelectObject(mem_dc, bg_brush);
         let _ = Rectangle(mem_dc, 0, 0, width, height);
@@ -109,12 +74,12 @@ pub fn paint_popup(
         let inner_r = width - pad;
 
         // 1. Header
-        SetTextColor(mem_dc, pal.text);
+        SetTextColor(mem_dc, pal.text.as_colorref());
         let title = format!("NetBar v{}", env!("CARGO_PKG_VERSION"));
         draw_text(mem_dc, &title, pad, s(8), pad + s(120), s(24), DT_LEFT);
 
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         let peak_str = format!(
             "Peak {}",
             format_speed_compact(history.peak_bps(), use_bits)
@@ -136,11 +101,11 @@ pub fn paint_popup(
             right: inner_r,
             bottom: s(92),
         };
-        let surf_brush = CreateSolidBrush(pal.surface);
+        let surf_brush = CreateSolidBrush(pal.surface.as_colorref());
         FillRect(mem_dc, &chart, surf_brush);
 
         // Subtle mid-grid line
-        let grid_pen = CreatePen(PS_SOLID, 1, pal.track);
+        let grid_pen = CreatePen(PS_SOLID, 1, pal.track.as_colorref());
         let prev_pen = SelectObject(mem_dc, grid_pen);
         let mid_y = (chart.top + chart.bottom) / 2;
         let _ = MoveToEx(mem_dc, chart.left + 2, mid_y, None);
@@ -175,7 +140,7 @@ pub fn paint_popup(
 
         // Session
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         draw_text(
             mem_dc,
             "SESSION",
@@ -186,7 +151,7 @@ pub fn paint_popup(
             DT_LEFT,
         );
         SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(mem_dc, pal.down);
+        SetTextColor(mem_dc, pal.down.as_colorref());
         let sess_down = format!("↓{}", format_bytes(metrics.session_down_bytes));
         draw_text(
             mem_dc,
@@ -197,7 +162,7 @@ pub fn paint_popup(
             card_b - s(3),
             DT_LEFT,
         );
-        SetTextColor(mem_dc, pal.up);
+        SetTextColor(mem_dc, pal.up.as_colorref());
         let sess_up = format!("↑{}", format_bytes(metrics.session_up_bytes));
         draw_text(
             mem_dc,
@@ -211,7 +176,7 @@ pub fn paint_popup(
 
         // Today
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         draw_text(
             mem_dc,
             "TODAY",
@@ -222,7 +187,7 @@ pub fn paint_popup(
             DT_LEFT,
         );
         SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(mem_dc, pal.down);
+        SetTextColor(mem_dc, pal.down.as_colorref());
         let today_down = format!("↓{}", format_bytes(metrics.today_down_bytes));
         draw_text(
             mem_dc,
@@ -233,7 +198,7 @@ pub fn paint_popup(
             card_b - s(3),
             DT_LEFT,
         );
-        SetTextColor(mem_dc, pal.up);
+        SetTextColor(mem_dc, pal.up.as_colorref());
         let today_up = format!("↑{}", format_bytes(metrics.today_up_bytes));
         draw_text(
             mem_dc,
@@ -247,14 +212,14 @@ pub fn paint_popup(
 
         // 4. 7-Day & Monthly usage summary row
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         let week_str = format!("7D {}", format_bytes(extra.week_bytes));
         draw_text(mem_dc, &week_str, pad, s(140), pad + s(96), s(156), DT_LEFT);
 
         let cap_bytes = (extra.monthly_cap_gb as u64).saturating_mul(1024 * 1024 * 1024);
         let cap_exceeded = extra.monthly_cap_gb > 0 && extra.month_bytes >= cap_bytes;
         if cap_exceeded {
-            SetTextColor(mem_dc, pal.up);
+            SetTextColor(mem_dc, pal.up.as_colorref());
         }
         let month_str = if extra.monthly_cap_gb > 0 {
             format!(
@@ -277,11 +242,11 @@ pub fn paint_popup(
 
         // 5. Exact CPU & RAM summary row
         SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(mem_dc, pal.text);
+        SetTextColor(mem_dc, pal.text.as_colorref());
         let sys_left = format!("CPU {:.0}%", metrics.cpu_pct.round());
         draw_text(mem_dc, &sys_left, pad, s(158), pad + s(64), s(176), DT_LEFT);
 
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         let sys_right = format!(
             "RAM {:.1} / {:.1} GB ({:.0}%)",
             metrics.ram_used_gb,
@@ -299,10 +264,10 @@ pub fn paint_popup(
         );
 
         // 6. Clickable Adapter Switcher row
-        let ad_rect = adapter_row_rect(dpi);
+        let ad_rect = to_win_rect(adapter_row_rect(dpi));
         FillRect(mem_dc, &ad_rect, surf_brush);
         SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(mem_dc, pal.text);
+        SetTextColor(mem_dc, pal.text.as_colorref());
         let ad_label = format!("⇄ {}", adapter_name);
         draw_text(
             mem_dc,
@@ -314,7 +279,7 @@ pub fn paint_popup(
             DT_LEFT,
         );
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         draw_text(
             mem_dc,
             adapter_ip,
@@ -343,7 +308,7 @@ pub fn paint_popup(
             (Some(ssid), None) => format!("{} · {}", ssid, ping_str),
             (None, _) => format!("Ping {}", ping_str),
         };
-        SetTextColor(mem_dc, pal.text);
+        SetTextColor(mem_dc, pal.text.as_colorref());
         draw_text(
             mem_dc,
             &left_net,
@@ -353,7 +318,7 @@ pub fn paint_popup(
             net_rect.bottom,
             DT_LEFT,
         );
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         let pub_str = match &extra.public_ip {
             Some(ip) => format!("IP {}", ip),
             None => "IP —".to_string(),
@@ -369,11 +334,11 @@ pub fn paint_popup(
         );
 
         // 8. Task Manager button
-        let btn = taskmgr_btn_rect(dpi);
-        let btn_brush = CreateSolidBrush(pal.btn_bg);
+        let btn = to_win_rect(taskmgr_btn_rect(dpi));
+        let btn_brush = CreateSolidBrush(pal.btn_bg.as_colorref());
         FillRect(mem_dc, &btn, btn_brush);
         SelectObject(mem_dc, fonts.stat_pct);
-        SetTextColor(mem_dc, pal.text);
+        SetTextColor(mem_dc, pal.text.as_colorref());
         draw_text(
             mem_dc,
             "Open Task Manager",
@@ -385,9 +350,9 @@ pub fn paint_popup(
         );
 
         // 7. Developer credit footer (clickable -> https://shovon.bd)
-        let footer = author_footer_rect(dpi);
+        let footer = to_win_rect(author_footer_rect(dpi));
         SelectObject(mem_dc, fonts.stat_label);
-        SetTextColor(mem_dc, pal.muted);
+        SetTextColor(mem_dc, pal.muted.as_colorref());
         draw_text(
             mem_dc,
             "Md. Minaruzzaman Shovon · shovon.bd",
@@ -414,13 +379,13 @@ unsafe fn draw_sparkline(
     chart: &RECT,
     values: &std::collections::VecDeque<f64>,
     peak: f64,
-    color: windows::Win32::Foundation::COLORREF,
+    color: Color,
     thickness: i32,
 ) {
     if values.len() < 2 {
         return;
     }
-    let pen = CreatePen(PS_SOLID, thickness, color);
+    let pen = CreatePen(PS_SOLID, thickness, color.as_colorref());
     let old_pen = SelectObject(hdc, pen);
 
     let pad = 4;

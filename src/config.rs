@@ -1,17 +1,24 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
+#[cfg(target_os = "windows")]
 const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+#[cfg(target_os = "windows")]
 const RUN_VALUE_NAME: PCWSTR = w!("NetBar");
+#[cfg(target_os = "windows")]
 const THEME_SUBKEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+#[cfg(target_os = "windows")]
 const THEME_VALUE_NAME: PCWSTR = w!("SystemUsesLightTheme");
 
 #[derive(Debug, Clone, Default)]
@@ -83,8 +90,19 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn config_dir() -> Option<PathBuf> {
-        let appdata = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(appdata).join("NetBar"))
+        #[cfg(target_os = "windows")]
+        {
+            let appdata = std::env::var_os("APPDATA")?;
+            Some(PathBuf::from(appdata).join("NetBar"))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+                return Some(PathBuf::from(xdg).join("netbar"));
+            }
+            let home = std::env::var_os("HOME")?;
+            Some(PathBuf::from(home).join(".config").join("netbar"))
+        }
     }
 
     pub fn config_path() -> Option<PathBuf> {
@@ -269,9 +287,25 @@ pub struct DailyUsage {
 }
 
 pub fn today_date_string() -> String {
+    #[cfg(target_os = "windows")]
     unsafe {
         let st = GetLocalTime();
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&now, &mut tm).is_null() {
+            format!(
+                "{:04}-{:02}-{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday
+            )
+        } else {
+            "1970-01-01".to_string()
+        }
     }
 }
 
@@ -422,6 +456,21 @@ impl DailyUsage {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn autostart_desktop_path() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("autostart").join("netbar.desktop"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(
+        PathBuf::from(home)
+            .join(".config")
+            .join("autostart")
+            .join("netbar.desktop"),
+    )
+}
+
+#[cfg(target_os = "windows")]
 pub fn is_autostart_enabled() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -434,6 +483,12 @@ pub fn is_autostart_enabled() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn is_autostart_enabled() -> bool {
+    autostart_desktop_path().is_some_and(|p| p.exists())
+}
+
+#[cfg(target_os = "windows")]
 pub fn set_autostart(enable: bool) -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -462,7 +517,31 @@ pub fn set_autostart(enable: bool) -> bool {
     }
 }
 
-/// Returns true if Windows system/taskbar theme is set to Light Mode.
+#[cfg(target_os = "linux")]
+pub fn set_autostart(enable: bool) -> bool {
+    let Some(path) = autostart_desktop_path() else {
+        return false;
+    };
+    if enable {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=NetBar\nComment=Lightweight network, CPU, and RAM monitor\nExec=\"{}\"\nIcon=netbar\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        fs::write(path, desktop).is_ok()
+    } else {
+        let _ = fs::remove_file(path);
+        true
+    }
+}
+
+/// Returns true if the OS desktop theme is set to Light Mode.
+#[cfg(target_os = "windows")]
 pub fn is_system_light_theme() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -491,6 +570,28 @@ pub fn is_system_light_theme() -> bool {
         let _ = RegCloseKey(hkey);
         ok && val != 0
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_system_light_theme() -> bool {
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if s.contains("prefer-dark") {
+                return false;
+            }
+            if s.contains("prefer-light") || s.contains("default") {
+                return true;
+            }
+        }
+    }
+    if let Ok(theme) = std::env::var("GTK_THEME") {
+        return !theme.to_lowercase().contains("dark");
+    }
+    false
 }
 
 #[cfg(test)]

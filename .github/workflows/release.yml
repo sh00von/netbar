@@ -74,3 +74,80 @@ jobs:
             dist/netbar-setup-x86_64.exe
             dist/netbar-x86_64-portable.exe
             dist/SHA256SUMS.txt
+
+  build-linux-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Extract release version
+        id: ver
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build .deb package
+        run: |
+          mkdir -p dist
+          PKG="pkg-deb"
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 target/release/netbar "$PKG/usr/bin/netbar"
+          install -m 644 packaging/netbar.desktop "$PKG/usr/share/applications/netbar.desktop"
+          install -m 644 assets/logo.png "$PKG/usr/share/icons/hicolor/256x256/apps/netbar.png"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: netbar
+          Version: ${{ steps.ver.outputs.version }}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Md. Minaruzzaman Shovon <minar.svn@gmail.com>
+          Homepage: https://github.com/sh00von/netbar
+          Description: Lightweight native Rust network, CPU, and RAM monitor with cat companion
+          EOF
+          dpkg-deb --build --root-owner-group "$PKG" dist/netbar-x86_64.deb
+
+      - name: Build AppImage
+        run: |
+          APPDIR="AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 target/release/netbar "$APPDIR/usr/bin/netbar"
+          install -m 644 packaging/netbar.desktop "$APPDIR/netbar.desktop"
+          install -m 644 packaging/netbar.desktop "$APPDIR/usr/share/applications/netbar.desktop"
+          install -m 644 assets/logo.png "$APPDIR/netbar.png"
+          install -m 644 assets/logo.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/netbar.png"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/netbar" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run "$APPDIR" dist/netbar-x86_64.AppImage
+
+      - name: Generate Linux SHA-256 checksums
+        run: |
+          (cd dist && sha256sum netbar-x86_64.AppImage netbar-x86_64.deb > SHA256SUMS-linux.txt)
+
+      - name: Generate Linux artifact build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/netbar-x86_64.AppImage
+            dist/netbar-x86_64.deb
+
+      - name: Publish Linux assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/netbar-x86_64.AppImage
+            dist/netbar-x86_64.deb
+            dist/SHA256SUMS-linux.txt

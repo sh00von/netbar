@@ -1,15 +1,20 @@
 use std::net::Ipv4Addr;
 use std::str::FromStr;
+#[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::ERROR_SUCCESS;
+#[cfg(target_os = "windows")]
 use windows::Win32::NetworkManagement::IpHelper::{
     IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, IP_SUCCESS,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::NetworkManagement::WiFi::{
     wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle,
     WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
     WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
@@ -23,6 +28,7 @@ pub struct WifiInfo {
 }
 
 /// Sends a single ICMP echo request to an IPv4 address (e.g. "1.1.1.1") and returns RTT in ms.
+#[cfg(target_os = "windows")]
 pub fn ping_ipv4_ms(target: &str) -> Option<u32> {
     let ip = Ipv4Addr::from_str(target.trim()).ok()?;
     let addr = u32::from_ne_bytes(ip.octets());
@@ -59,6 +65,7 @@ pub fn ping_ipv4_ms(target: &str) -> Option<u32> {
 }
 
 /// Queries Windows WLAN API for the currently connected Wi-Fi SSID and signal strength (%).
+#[cfg(target_os = "windows")]
 pub fn get_wifi_info() -> Option<WifiInfo> {
     unsafe {
         let mut neg_ver = 0u32;
@@ -117,6 +124,7 @@ pub fn get_wifi_info() -> Option<WifiInfo> {
 }
 
 /// Fetches the public IPv4 address from api.ipify.org via WinHTTP (3s timeout).
+#[cfg(target_os = "windows")]
 pub fn fetch_public_ip() -> Option<String> {
     unsafe {
         let session = WinHttpOpen(
@@ -181,5 +189,93 @@ pub fn fetch_public_ip() -> Option<String> {
         let _ = WinHttpCloseHandle(connect);
         let _ = WinHttpCloseHandle(session);
         ip
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn ping_ipv4_ms(target: &str) -> Option<u32> {
+    let ip = Ipv4Addr::from_str(target.trim()).ok()?;
+    let output = std::process::Command::new("ping")
+        .args(["-c", "1", "-W", "1", &ip.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let idx = stdout.find("time=")?;
+    let rest = &stdout[idx + 5..];
+    let num_str = rest.split_whitespace().next()?;
+    let ms = num_str.parse::<f64>().ok()?;
+    Some(ms.round().max(0.0) as u32)
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_wifi_info() -> Option<WifiInfo> {
+    // Signal quality from /proc/net/wireless (link quality 0..70 -> 0..100%)
+    let mut signal_pct = 0u32;
+    let mut found_iface = false;
+    if let Ok(content) = std::fs::read_to_string("/proc/net/wireless") {
+        for line in content.lines().skip(2) {
+            let Some((_, stats)) = line.split_once(':') else {
+                continue;
+            };
+            let cols: Vec<&str> = stats.split_whitespace().collect();
+            if cols.len() >= 2 {
+                let link_q = cols[1].trim_end_matches('.').parse::<f32>().unwrap_or(0.0);
+                signal_pct = ((link_q / 70.0) * 100.0).round().clamp(0.0, 100.0) as u32;
+                found_iface = true;
+                break;
+            }
+        }
+    }
+
+    let ssid = std::process::Command::new("iwgetid")
+        .arg("-r")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let out = std::process::Command::new("nmcli")
+                .args(["-t", "-f", "active,ssid", "dev", "wifi"])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("yes:") {
+                    let s = rest.trim();
+                    if !s.is_empty() {
+                        return Some(s.to_string());
+                    }
+                }
+            }
+            None
+        })?;
+
+    if !found_iface && signal_pct == 0 {
+        signal_pct = 100;
+    }
+    Some(WifiInfo { ssid, signal_pct })
+}
+
+#[cfg(target_os = "linux")]
+pub fn fetch_public_ip() -> Option<String> {
+    let output = std::process::Command::new("curl")
+        .args(["-fsS", "--max-time", "3", "https://api.ipify.org"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if Ipv4Addr::from_str(&text).is_ok() {
+        Some(text)
+    } else {
+        None
     }
 }

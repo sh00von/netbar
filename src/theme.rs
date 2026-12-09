@@ -1,30 +1,69 @@
 use crate::config::ColorOverrides;
-use windows::Win32::Foundation::COLORREF;
+
+/// Platform-neutral RGB color stored in Win32 `0x00BBGGRR` layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub u32);
+
+impl Color {
+    #[inline]
+    pub const fn r(self) -> u8 {
+        (self.0 & 0xFF) as u8
+    }
+
+    #[inline]
+    pub const fn g(self) -> u8 {
+        ((self.0 >> 8) & 0xFF) as u8
+    }
+
+    #[inline]
+    pub const fn b(self) -> u8 {
+        ((self.0 >> 16) & 0xFF) as u8
+    }
+
+    #[inline]
+    pub const fn rgb_tuple(self) -> (u8, u8, u8) {
+        (self.r(), self.g(), self.b())
+    }
+
+    #[cfg(target_os = "windows")]
+    #[inline]
+    pub const fn as_colorref(self) -> windows::Win32::Foundation::COLORREF {
+        windows::Win32::Foundation::COLORREF(self.0)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl From<Color> for windows::Win32::Foundation::COLORREF {
+    #[inline]
+    fn from(c: Color) -> Self {
+        Self(c.0)
+    }
+}
 
 #[inline]
-pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    pub bg: COLORREF,
-    pub surface: COLORREF,
-    pub border: COLORREF,
-    pub down: COLORREF,
-    pub up: COLORREF,
-    pub text: COLORREF,
-    pub muted: COLORREF,
-    pub track: COLORREF,
-    pub cpu_ok: COLORREF,
-    pub ram_ok: COLORREF,
-    pub warn: COLORREF,
-    pub crit: COLORREF,
-    pub btn_bg: COLORREF,
+    pub bg: Color,
+    pub surface: Color,
+    pub border: Color,
+    pub down: Color,
+    pub up: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub track: Color,
+    pub cpu_ok: Color,
+    pub ram_ok: Color,
+    pub warn: Color,
+    pub crit: Color,
+    pub btn_bg: Color,
 }
 
-/// Parses `#RRGGBB` or `RRGGBB` into a Win32 `COLORREF` (`0x00BBGGRR`).
-pub fn parse_hex_color(input: &str) -> Option<COLORREF> {
+/// Parses `#RRGGBB` or `RRGGBB` into a `Color` (`0x00BBGGRR`).
+pub fn parse_hex_color(input: &str) -> Option<Color> {
     let s = input.trim().trim_start_matches('#');
     if s.len() != 6 {
         return None;
